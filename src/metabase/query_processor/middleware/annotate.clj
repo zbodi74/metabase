@@ -1,6 +1,6 @@
 (ns metabase.query-processor.middleware.annotate
   "Middleware for annotating (adding type information to) the results of a query, under the `:cols` column."
-  (:refer-clojure :exclude [every? mapv empty? get-in])
+  (:refer-clojure :exclude [every? mapv empty? get-in not-empty])
   (:require
    [metabase.analyze.core :as analyze]
    [metabase.driver.common :as driver.common]
@@ -16,7 +16,7 @@
    [metabase.query-processor.schema :as qp.schema]
    [metabase.util.malli :as mu]
    [metabase.util.malli.registry :as mr]
-   [metabase.util.performance :refer [every? mapv empty? get-in]]
+   [metabase.util.performance :refer [every? mapv empty? get-in not-empty]]
    [potemkin :as p]))
 
 (mr/def ::col
@@ -39,6 +39,19 @@
 (mr/def ::metadata
   ::qp.schema/metadata)
 
+(defn- merge-period-comparisons-original-metadata
+  "If the period-comparisons middleware expanded `query`, merge the columns the unexpanded query was expected to
+  return into `cols`, by name. The expanded query returns the same columns under the same names, but computes the
+  comparison columns as expressions in an extra stage, so its own metadata has lost their display names, types and
+  sources, and the refs of the other columns. Same approach as the sandboxing middleware."
+  [query cols]
+  (if-let [original-cols (not-empty (:metabase.query-processor.middleware.period-comparisons/original-metadata query))]
+    (let [name->original-col (into {} (map (juxt :name identity)) original-cols)]
+      (mapv (fn [col]
+              (merge col (get name->original-col (:name col))))
+            cols))
+    cols))
+
 (mu/defn expected-cols :- [:sequential ::qp-results-cased-col]
   "Return metadata for columns returned by a MBQL 5 `query`.
 
@@ -51,7 +64,10 @@
 
   ([query         :- ::lib.schema/query
     initial-cols  :- ::cols]
-   (mapv lib/lib-metadata-column->legacy-metadata-column (lib.metadata.result-metadata/returned-columns query initial-cols))))
+   (merge-period-comparisons-original-metadata
+    query
+    (mapv lib/lib-metadata-column->legacy-metadata-column
+          (lib.metadata.result-metadata/returned-columns query initial-cols)))))
 
 (mu/defn- add-column-info-no-type-inference :- ::qp.schema/rf
   [query            :- ::lib.schema/query

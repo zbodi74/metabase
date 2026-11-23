@@ -30,6 +30,7 @@
    [metabase.query-processor.middleware.normalize-query :as normalize]
    [metabase.query-processor.middleware.optimize-temporal-filters :as optimize-temporal-clauses]
    [metabase.query-processor.middleware.parameters :as parameters]
+   [metabase.query-processor.middleware.period-comparisons :as period-comparisons]
    [metabase.query-processor.middleware.permissions.preprocess :as qp.perms.preprocess]
    [metabase.query-processor.middleware.persistence :as qp.persistence]
    [metabase.query-processor.middleware.prefetch-metadata :as prefetch-metadata]
@@ -77,6 +78,9 @@
    #'qp.resolve-source-table/resolve-source-tables
    #'qp.auto-bucket-datetimes/auto-bucket-datetimes
    #'reconcile-bucketing/reconcile-breakout-and-order-by-bucketing
+   ;; after parameters and bucketing, so the comparison sees the filters and the grain a dashboard set; before
+   ;; impersonation and sandboxing, so those apply to the copies of the stage as well
+   #'period-comparisons/expand
    #'qp.middleware.enterprise/apply-impersonation
    #'qp.middleware.enterprise/attach-destination-db-middleware
    ;; run before `apply-sandboxing` so its `::original-metadata` snapshot sees the outer stage's `:fields`
