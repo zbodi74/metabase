@@ -77,6 +77,44 @@
       (filterv #(contains? uuids (lib.options/uuid %)) aggregations)
       (into [] (remove lib.schema.aggregation/window-aggregation-expression?) aggregations))))
 
+;;; ------------------------------------------------- cascades ----------------------------------------------------
+
+(defn- update-comparison-references
+  [comparison old-uuid new-uuid]
+  (cond
+    (= (:anchor comparison) old-uuid)
+    ;; a comparison can't outlive the breakout it is anchored to
+    (when new-uuid
+      (assoc comparison :anchor new-uuid))
+
+    (some #{old-uuid} (:aggregations comparison))
+    (let [aggregations (into []
+                             (keep #(if (= % old-uuid) new-uuid %))
+                             (:aggregations comparison))]
+      ;; an explicit list that becomes empty has nothing left to compare
+      (when (seq aggregations)
+        (assoc comparison :aggregations aggregations)))
+
+    :else
+    comparison))
+
+(defn update-references
+  "Keep the `:period-comparisons` of `stage` (a stage map) in step with a breakout or aggregation of that stage that was
+  replaced or removed. `old-uuid` is the `:lib/uuid` of the clause that went away; `new-uuid` is that of its
+  replacement, or nil if it was removed.
+
+  A replaced clause is followed: `:anchor` and `:aggregations` point at the replacement. Removing the anchor breakout
+  removes the comparison, and so does removing the last aggregation of an explicit `:aggregations` list."
+  [stage old-uuid new-uuid]
+  (if-not (seq (:period-comparisons stage))
+    stage
+    (let [comparisons (into []
+                            (keep #(update-comparison-references % old-uuid new-uuid))
+                            (:period-comparisons stage))]
+      (if (seq comparisons)
+        (assoc stage :period-comparisons comparisons)
+        (dissoc stage :period-comparisons)))))
+
 ;;; -------------------------------------------------- naming -----------------------------------------------------
 
 (mu/defn output-column-name :- :string

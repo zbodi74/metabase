@@ -10,6 +10,7 @@
    [metabase.lib.join.util :as lib.join.util]
    [metabase.lib.metadata.calculation :as lib.metadata.calculation]
    [metabase.lib.options :as lib.options]
+   [metabase.lib.period-comparison :as lib.period-comparison]
    [metabase.lib.ref :as lib.ref]
    [metabase.lib.schema :as lib.schema]
    [metabase.lib.schema.expression :as lib.schema.expression]
@@ -303,6 +304,15 @@
                            (lib.schema.util/distinct-mbql-clauses? (:breakout new-stage)))
                           ;; any change to something other than breakouts is always considered valid
                           true)
+          ;; keep `:period-comparisons` pointing at a replaced breakout or aggregation; drop what a removed one leaves
+          ;; dangling
+          new-query (if (contains? #{[:breakout] [:aggregation]} location)
+                      (lib.util/update-query-stage new-query stage-number
+                                                   lib.period-comparison/update-references
+                                                   (lib.options/uuid target-clause)
+                                                   (when replace?
+                                                     (lib.options/uuid replacement-clause)))
+                      new-query)
           new-query (maybe-merge-first-stage new-query)]
       (if valid-change?
         new-query

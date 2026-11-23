@@ -190,3 +190,88 @@
       (is (= [[:window-aggregation]]
              (problem-reasons (with-comparisons query (comparison query "cmp1" (years 1)
                                                                   :aggregations [(lib.options/uuid cum)]))))))))
+
+;;; ------------------------------------------------- cascades ----------------------------------------------------
+
+(deftest ^:parallel replace-anchor-breakout-test
+  (testing "changing the unit of the anchor breakout, the way the time series footer does, keeps the comparison"
+    (let [query    (query-with :month (years 1))
+          breakout (first (lib/breakouts query))
+          query'   (lib/replace-clause query breakout (lib/with-temporal-bucket breakout :quarter))
+          [cmp]    (lib.period-comparison/period-comparisons query')]
+      (is (some? cmp))
+      (is (= (lib.options/uuid (first (lib/breakouts query')))
+             (:anchor cmp)))
+      (is (= :quarter (lib.period-comparison/effective-grain query' -1 cmp)))
+      (is (= [] (lib.period-comparison/problems query' -1 cmp)))
+      (testing "labels follow the new unit; names don't change"
+        (is (= ["Sum of Total (same quarter last year)" "Sum of Total change vs same quarter last year"]
+               (->> (lib/returned-columns query')
+                    lib.period-comparison/period-comparison-columns
+                    (take 2)
+                    (mapv :display-name))))
+        (is (= (mapv :name (lib/returned-columns query))
+               (mapv :name (lib/returned-columns query')))))))
+  (testing "replacing it with a fresh clause (new :lib/uuid) re-points the anchor"
+    (let [query    (query-with :month (years 1))
+          breakout (first (lib/breakouts query))
+          fresh    (lib/with-temporal-bucket (lib/ref (meta/field-metadata :orders :created-at)) :year)
+          query'   (lib/replace-clause query breakout fresh)
+          [cmp]    (lib.period-comparison/period-comparisons query')]
+      (is (not= (lib.options/uuid breakout) (:anchor cmp)))
+      (is (= (lib.options/uuid (first (lib/breakouts query'))) (:anchor cmp)))
+      (is (= [] (lib.period-comparison/problems query' -1 cmp)))))
+  (testing "replacing it with something that can't be compared doesn't fail: the comparison stays, with a problem"
+    (let [query    (query-with :month (years 1))
+          breakout (first (lib/breakouts query))]
+      (doseq [replacement [(lib/with-temporal-bucket breakout :month-of-year)
+                           (lib/ref (meta/field-metadata :orders :user-id))]]
+        (let [query' (lib/replace-clause query breakout replacement)
+              [cmp]  (lib.period-comparison/period-comparisons query')]
+          (is (= (lib.options/uuid (first (lib/breakouts query'))) (:anchor cmp)))
+          (is (= [:unsupported-grain] (mapv :reason (lib.period-comparison/problems query' -1 cmp))))
+          (is (= 6 (count (lib.period-comparison/period-comparison-columns (lib/returned-columns query'))))))))))
+
+(deftest ^:parallel remove-anchor-breakout-test
+  (testing "removing the anchor breakout removes the comparison"
+    (let [query  (query-with :month (years 1))
+          query' (lib/remove-clause query (first (lib/breakouts query)))]
+      (is (nil? (lib.period-comparison/period-comparisons query')))
+      (is (not (contains? (lib.util/query-stage query' -1) :period-comparisons)))
+      (is (= ["sum" "count"] (mapv :name (lib/returned-columns query'))))))
+  (testing "removing another breakout doesn't"
+    (let [query  (-> (base-query :month)
+                     (lib/breakout (meta/field-metadata :orders :user-id)))
+          query  (with-comparisons query (comparison query "cmp1" (years 1)))
+          query' (lib/remove-clause query (second (lib/breakouts query)))]
+      (is (= (lib.period-comparison/period-comparisons query)
+             (lib.period-comparison/period-comparisons query'))))))
+
+(deftest ^:parallel replace-and-remove-aggregation-test
+  (let [query       (base-query :month)
+        [sum cnt]   (lib/aggregations query)
+        listed      (fn [aggregations]
+                      (with-comparisons query (comparison query "cmp1" (years 1)
+                                                          :outputs [:change]
+                                                          :aggregations (mapv lib.options/uuid aggregations))))
+        aggregation (fn [query] (:aggregations (first (lib.period-comparison/period-comparisons query))))]
+    (testing "replacing a listed aggregation re-points the list"
+      (let [query' (lib/replace-clause (listed [sum]) sum (lib/avg (meta/field-metadata :orders :total)))]
+        (is (= [(lib.options/uuid (first (lib/aggregations query')))]
+               (aggregation query')))
+        (is (= ["CREATED_AT" "avg" "avg__cmp1_e1_change" "count"]
+               (mapv :name (lib/returned-columns query'))))))
+    (testing "removing one of several listed aggregations drops it from the list"
+      (let [query' (lib/remove-clause (listed [sum cnt]) sum)]
+        (is (= [(lib.options/uuid cnt)] (aggregation query')))
+        (is (= ["CREATED_AT" "count" "count__cmp1_e1_change"]
+               (mapv :name (lib/returned-columns query'))))))
+    (testing "removing the only listed aggregation removes the comparison"
+      (let [query' (lib/remove-clause (listed [sum]) sum)]
+        (is (nil? (lib.period-comparison/period-comparisons query')))
+        (is (= ["CREATED_AT" "count"] (mapv :name (lib/returned-columns query'))))))
+    (testing "without a list, removing an aggregation leaves the comparison alone"
+      (let [query  (with-comparisons query (comparison query "cmp1" (years 1) :outputs [:change]))
+            query' (lib/remove-clause query sum)]
+        (is (= ["CREATED_AT" "count" "count__cmp1_e1_change"]
+               (mapv :name (lib/returned-columns query'))))))))
