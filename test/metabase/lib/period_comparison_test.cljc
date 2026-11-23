@@ -1,0 +1,192 @@
+(ns metabase.lib.period-comparison-test
+  (:require
+   #?(:cljs [metabase.test-runner.assert-exprs.approximately-equal])
+   [clojure.test :refer [are deftest is testing]]
+   [medley.core :as m]
+   [metabase.lib.core :as lib]
+   [metabase.lib.options :as lib.options]
+   [metabase.lib.period-comparison :as lib.period-comparison]
+   [metabase.lib.test-metadata :as meta]
+   [metabase.lib.util :as lib.util]))
+
+#?(:cljs (comment metabase.test-runner.assert-exprs.approximately-equal/keep-me))
+
+(defn- base-query
+  "Orders, Sum of Total and Count by Created At at `unit`."
+  [unit]
+  (-> (lib/query meta/metadata-provider (meta/table-metadata :orders))
+      (lib/aggregate (lib/sum (meta/field-metadata :orders :total)))
+      (lib/aggregate (lib/count))
+      (lib/breakout (lib/with-temporal-bucket (meta/field-metadata :orders :created-at) unit))))
+
+(defn- years [& amounts]
+  (vec (for [n amounts] {:name (str "e" n), :n n, :unit :year})))
+
+(defn- periods [& amounts]
+  (vec (for [n amounts] {:name (str "e" n), :n n, :unit :period})))
+
+(defn- comparison
+  [query cmp-name offsets & {:as more}]
+  (merge {:lib/type :mbql/period-comparison
+          :lib/uuid (str (random-uuid))
+          :name     cmp-name
+          :anchor   (lib.options/uuid (first (lib/breakouts query)))
+          :offsets  offsets
+          :outputs  [:earlier-value :change :percent-change]}
+         more))
+
+(defn- with-comparisons [query & comparisons]
+  (lib.util/update-query-stage query -1 assoc :period-comparisons (mapv #(m/remove-vals nil? %) comparisons)))
+
+(defn- query-with
+  "[[base-query]] at `unit` with one comparison `cmp1`."
+  [unit offsets & {:as more}]
+  (let [query (base-query unit)]
+    (with-comparisons query (comparison query "cmp1" offsets more))))
+
+(deftest ^:parallel output-column-name-test
+  (are [output expected] (= expected (lib.period-comparison/output-column-name "sum" "cmp1" "e2" output))
+    :earlier-value  "sum__cmp1_e2"
+    :change         "sum__cmp1_e2_change"
+    :percent-change "sum__cmp1_e2_pct"))
+
+(deftest ^:parallel returned-columns-test
+  (testing "Sum + Count by month, 1 and 2 years ago, earlier value and % change"
+    (let [query (query-with :month (years 2 1) :outputs [:percent-change :earlier-value])]
+      (is (= [["CREATED_AT"         "Created At: Month"                         :type/DateTimeWithLocalTZ :type/CreationTimestamp]
+              ["sum"                "Sum of Total"                              :type/Float               nil]
+              ["sum__cmp1_e1"       "Sum of Total (same month last year)"       :type/Float               nil]
+              ["sum__cmp1_e1_pct"   "Sum of Total % change vs same month last year" :type/Float           :type/Percentage]
+              ["sum__cmp1_e2"       "Sum of Total (2 years ago)"                :type/Float               nil]
+              ["sum__cmp1_e2_pct"   "Sum of Total % change vs 2 years ago"      :type/Float               :type/Percentage]
+              ["count"              "Count"                                     :type/Integer             :type/Quantity]
+              ["count__cmp1_e1"     "Count (same month last year)"              :type/Integer             :type/Quantity]
+              ["count__cmp1_e1_pct" "Count % change vs same month last year"    :type/Float               :type/Percentage]
+              ["count__cmp1_e2"     "Count (2 years ago)"                       :type/Integer             :type/Quantity]
+              ["count__cmp1_e2_pct" "Count % change vs 2 years ago"             :type/Float               :type/Percentage]]
+             (mapv (juxt :name :display-name :effective-type :semantic-type)
+                   (lib/returned-columns query))))
+      (testing "comparison columns have their own source and say what they are"
+        (is (=? [{:lib/source            :source/period-comparison
+                  :lib/period-comparison {:comparison-name  "cmp1"
+                                          :period           {:name "e1", :n 1, :unit :year}
+                                          :aggregation-uuid (lib.options/uuid (first (lib/aggregations query)))
+                                          :aggregation-name "sum"
+                                          :output           :earlier-value}}
+                 {:lib/period-comparison {:period {:n 1}, :output :percent-change}}
+                 {:lib/period-comparison {:period {:n 2}, :output :earlier-value}}
+                 {:lib/period-comparison {:period {:n 2}, :output :percent-change}}
+                 {:lib/period-comparison {:aggregation-name "count"}}
+                 {} {} {}]
+                (lib.period-comparison/period-comparison-columns (lib/returned-columns query)))))
+      (testing "the query without the clause returns the same other columns"
+        (is (= (mapv :name (lib/returned-columns (base-query :month)))
+               (mapv :name (remove :lib/period-comparison (lib/returned-columns query)))))))))
+
+(deftest ^:parallel all-outputs-three-periods-test
+  (is (= ["CREATED_AT"
+          "sum" "sum__cmp1_e1" "sum__cmp1_e1_change" "sum__cmp1_e1_pct"
+          "sum__cmp1_e2" "sum__cmp1_e2_change" "sum__cmp1_e2_pct"
+          "sum__cmp1_e3" "sum__cmp1_e3_change" "sum__cmp1_e3_pct"
+          "count" "count__cmp1_e1" "count__cmp1_e1_change" "count__cmp1_e1_pct"
+          "count__cmp1_e2" "count__cmp1_e2_change" "count__cmp1_e2_pct"
+          "count__cmp1_e3" "count__cmp1_e3_change" "count__cmp1_e3_pct"]
+         (mapv :name (lib/returned-columns (query-with :year (years 3 1 2)))))))
+
+(deftest ^:parallel display-names-follow-the-grain-test
+  (are [unit offsets expected] (= expected
+                                  (mapv :display-name
+                                        (lib.period-comparison/period-comparison-columns
+                                         (lib/returned-columns
+                                          (query-with unit offsets :outputs [:earlier-value])))))
+    :month   (years 1)     ["Sum of Total (same month last year)" "Count (same month last year)"]
+    :quarter (years 1)     ["Sum of Total (same quarter last year)" "Count (same quarter last year)"]
+    :year    (years 1)     ["Sum of Total (previous year)" "Count (previous year)"]
+    :quarter (years 3)     ["Sum of Total (3 years ago)" "Count (3 years ago)"]
+    :month   (periods 1)   ["Sum of Total (previous month)" "Count (previous month)"]
+    :quarter (periods 1 2) ["Sum of Total (previous quarter)" "Sum of Total (2 quarters ago)"
+                            "Count (previous quarter)" "Count (2 quarters ago)"]
+    :week    (periods 1)   ["Sum of Total (previous week)" "Count (previous week)"])
+  (testing "names don't change with the grain"
+    (is (= (mapv :name (lib/returned-columns (query-with :month (years 1))))
+           (mapv :name (lib/returned-columns (query-with :quarter (years 1))))))))
+
+(deftest ^:parallel compared-aggregations-test
+  (let [query        (-> (base-query :month)
+                         (lib/aggregate (lib/cum-sum (meta/field-metadata :orders :total))))
+        [sum _ cum]  (lib/aggregations query)
+        names        (fn [& {:as more}]
+                       (mapv :name (lib/returned-columns
+                                    (with-comparisons query (comparison query "cmp1" (years 1)
+                                                                        (assoc more :outputs [:change]))))))]
+    (testing "without a list: every aggregation except window aggregations"
+      (is (= ["CREATED_AT" "sum" "sum__cmp1_e1_change" "count" "count__cmp1_e1_change" "sum_2"]
+             (names))))
+    (testing "an explicit list"
+      (is (= ["CREATED_AT" "sum" "sum__cmp1_e1_change" "count" "sum_2"]
+             (names :aggregations [(lib.options/uuid sum)])))
+      (testing "may include a window aggregation; its columns use the deduplicated aggregation name"
+        (is (= ["CREATED_AT" "sum" "count" "sum_2" "sum_2__cmp1_e1_change"]
+               (names :aggregations [(lib.options/uuid cum)])))))))
+
+(deftest ^:parallel two-comparisons-test
+  (let [query (base-query :month)
+        query (with-comparisons query
+                (comparison query "cmp1" (periods 1) :outputs [:earlier-value])
+                (comparison query "cmp2" (years 1 2) :outputs [:percent-change]
+                            :aggregations [(lib.options/uuid (first (lib/aggregations query)))]))]
+    (is (= ["CREATED_AT"
+            "sum" "sum__cmp1_e1" "sum__cmp2_e1_pct" "sum__cmp2_e2_pct"
+            "count" "count__cmp1_e1"]
+           (mapv :name (lib/returned-columns query))))
+    (is (= [[] []]
+           (mapv #(lib.period-comparison/problems query -1 %) (lib.period-comparison/period-comparisons query))))))
+
+(defn- problem-reasons [query]
+  (mapv #(mapv :reason (lib.period-comparison/problems query -1 %))
+        (lib.period-comparison/period-comparisons query)))
+
+(deftest ^:parallel problems-test
+  (testing "no problems at month, quarter and year grain"
+    (doseq [unit [:month :quarter :year]]
+      (is (= [[]] (problem-reasons (query-with unit (years 1 2 3)))))))
+  (testing "anchor missing"
+    (let [query (query-with :month (years 1) :anchor (str (random-uuid)))]
+      (is (= [[:anchor-missing]] (problem-reasons query)))
+      (testing "the columns are still returned, with generic labels"
+        (is (= ["Sum of Total (same period last year)" "Sum of Total change vs same period last year"
+                "Sum of Total % change vs same period last year"]
+               (->> (lib/returned-columns query)
+                    lib.period-comparison/period-comparison-columns
+                    (take 3)
+                    (mapv :display-name)))))))
+  (testing "unsupported grain"
+    (doseq [unit [:week :day :hour :month-of-year]]
+      (let [query (query-with unit (years 1))]
+        (is (= [[:unsupported-grain]] (problem-reasons query)))
+        (is (= 6 (count (lib.period-comparison/period-comparison-columns (lib/returned-columns query))))))))
+  (testing "more than 3 earlier periods in the stage"
+    (let [query (base-query :month)]
+      (is (= [[:too-many-periods] [:too-many-periods]]
+             (problem-reasons (with-comparisons query
+                                (comparison query "cmp1" (years 1 2))
+                                (comparison query "cmp2" (periods 1 2))))))))
+  (testing "more than 2 comparisons in the stage"
+    (let [query (base-query :month)]
+      (is (= (repeat 3 [:too-many-comparisons])
+             (problem-reasons (with-comparisons query
+                                (comparison query "cmp1" (years 1))
+                                (comparison query "cmp2" (periods 1))
+                                (comparison query "cmp3" (periods 2))))))))
+  (testing "unknown aggregation"
+    (is (= [[:unknown-aggregation :no-aggregations]]
+           (problem-reasons (query-with :month (years 1) :aggregations [(str (random-uuid))])))))
+  (testing "a window aggregation listed explicitly"
+    (let [query (-> (base-query :month)
+                    (lib/aggregate (lib/cum-count)))
+          cum   (last (lib/aggregations query))]
+      (is (= [[]]
+             (problem-reasons (with-comparisons query (comparison query "cmp1" (years 1))))))
+      (is (= [[:window-aggregation]]
+             (problem-reasons (with-comparisons query (comparison query "cmp1" (years 1)
+                                                                  :aggregations [(lib.options/uuid cum)]))))))))

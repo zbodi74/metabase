@@ -389,6 +389,21 @@
    [:max-value        {:optional true} [:maybe number?]]
    [:max_value        {:optional true} [:maybe number?]]])
 
+(mr/def ::column.period-comparison
+  [:map
+   {:decode/normalize lib.schema.common/normalize-map}
+   [:comparison-uuid  ::lib.schema.common/uuid]
+   [:comparison-name  :string]
+   [:period           [:map
+                       {:decode/normalize lib.schema.common/normalize-map}
+                       [:name :string]
+                       [:n    :int]
+                       [:unit [:enum {:decode/normalize lib.schema.common/normalize-keyword} :period :year]]]]
+   [:aggregation-uuid ::lib.schema.common/uuid]
+   [:aggregation-name :string]
+   [:output           [:enum {:decode/normalize lib.schema.common/normalize-keyword}
+                       :earlier-value :change :percent-change]]])
+
 (def ^:private column-map
   [:map
    {:closed           true
@@ -482,6 +497,10 @@
    ;; if this column metadata was calculated based on MBQL clauses in the query itself, this is the UUID of the
    ;; clauses in question. Required for aggregations and expressions
    [:lib/source-uuid {:optional true} [:maybe [:ref ::lib.schema.common/uuid]]]
+   ;;
+   ;; for columns with `:lib/source` `:source/period-comparison`: which output of which `:period-comparisons` entry,
+   ;; earlier period and aggregation of the stage this column is. See [[metabase.lib.period-comparison]].
+   [:lib/period-comparison {:optional true} [:ref ::column.period-comparison]]
    ;;
    ;; whether this column metadata occurs in the `:breakout`(s) in the CURRENT STAGE or not. Previously this was
    ;; signified by `:lib/source = :source/breakouts` (which has been removed)

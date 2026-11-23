@@ -14,6 +14,7 @@
    [metabase.lib.join.util :as lib.join.util]
    [metabase.lib.metadata :as lib.metadata]
    [metabase.lib.metadata.calculation :as lib.metadata.calculation]
+   [metabase.lib.period-comparison :as lib.period-comparison]
    [metabase.lib.pivot :as lib.pivot]
    [metabase.lib.query :as lib.query]
    [metabase.lib.schema :as lib.schema]
@@ -335,8 +336,9 @@
                                (expressions-metadata query stage-number {:include-late-exprs? true})
                                (lib.metadata.calculation/remapped-columns query stage-number source-cols options)
                                (lib.join/all-joins-fields-to-add-to-parent-stage query stage-number options))))
-             cols         (cond-> cols
-                            (:pivot stage) lib.pivot/splice-pivot-grouping)]
+             cols         (cond->> cols
+                            (:pivot stage)              lib.pivot/splice-pivot-grouping
+                            (:period-comparisons stage) (lib.period-comparison/splice-columns query stage-number))]
          (into []
                (comp (lib.field.util/add-source-and-desired-aliases-xform query)
                      ;; we need to update `:name` to be the deduplicated name here, otherwise viz settings will break

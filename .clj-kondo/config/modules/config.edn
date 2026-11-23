@@ -1440,6 +1440,7 @@
           metabase.lib.schema.middleware-options
           metabase.lib.schema.order-by
           metabase.lib.schema.parameter
+          metabase.lib.schema.period-comparison
           metabase.lib.schema.ref
           metabase.lib.schema.settings
           metabase.lib.schema.template-tag
