@@ -29,6 +29,7 @@
    [metabase.lib.schema.middleware-options :as lib.schema.middleware-options]
    [metabase.lib.schema.order-by :as order-by]
    [metabase.lib.schema.parameter :as lib.schema.parameter]
+   [metabase.lib.schema.period-comparison :as lib.schema.period-comparison]
    [metabase.lib.schema.ref :as ref]
    [metabase.lib.schema.settings :as lib.schema.settings]
    [metabase.lib.schema.template-tag :as template-tag]
@@ -369,7 +370,8 @@
      [:source-card        {:optional true} [:ref ::id/card]]
      [:page               {:optional true} [:ref ::page]]
      [:limit              {:optional true} nat-int?]
-     [:pivot              {:optional true} [:ref ::pivot]]]]
+     [:pivot              {:optional true} [:ref ::pivot]]
+     [:period-comparisons {:optional true} [:ref ::lib.schema.period-comparison/period-comparisons]]]]
    [:fn
     {:error/message "A query must have exactly one of :source-table or :source-card"}
     (complement (comp #(= (count %) 1) #{:source-table :source-card}))]
@@ -577,6 +579,11 @@
   "The legacy columns a query was expected to return before sandboxes replaced its source tables, stashed on the query by the enterprise sandboxing middleware and merged into the sandboxed results."
   [:sequential [:ref :metabase.legacy-mbql.schema/legacy-column-metadata]])
 
+(mr/def ::period-comparisons.original-metadata
+  "The legacy columns a query with `:period-comparisons` was expected to return before the period-comparisons
+  middleware expanded it, stashed on the query by that middleware and merged into the results of the expanded query."
+  [:sequential [:ref :metabase.legacy-mbql.schema/legacy-column-metadata]])
+
 (mr/def ::sandboxing.details.entry
   "Audit-log entry describing one applied sandbox (row-level restriction): which Table it sandboxes, which sandbox/group/Card it came from, and which login attributes were remapped to which Fields. An attribute's `:value` is the user's actual attribute value, recorded only when `analytics-pii-retention-enabled` is set."
   [:map {:closed true}
@@ -757,6 +764,9 @@
    [:metabase-enterprise.sandbox.query-processor.middleware.sandboxing/details
     {:optional true}
     [:ref ::sandboxing.details]]
+   [:metabase.query-processor.middleware.period-comparisons/original-metadata
+    {:optional true}
+    [:ref ::period-comparisons.original-metadata]]
    ;;
    ;; INFO
    ;;

@@ -161,6 +161,8 @@
     (case source
       :source/native       :native
       :source/aggregations :aggregation
+      ;; period-comparison outputs are measures, so charts should treat them like aggregations
+      :source/period-comparison :aggregation
       ;; everything else gets mapped to `:fields`.
       :fields)))
 

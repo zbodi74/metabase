@@ -2430,6 +2430,9 @@
     [:metabase-enterprise.sandbox.query-processor.middleware.sandboxing/details
      {:optional true}
      :metabase.lib.schema/sandboxing.details]
+    [:metabase.query-processor.middleware.period-comparisons/original-metadata
+     {:optional true}
+     :metabase.lib.schema/period-comparisons.original-metadata]
     ;;
     ;; ACTIONS
     ;;
