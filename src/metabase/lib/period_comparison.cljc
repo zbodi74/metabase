@@ -240,6 +240,11 @@
        {:semantic-type :type/Percentage}
        (select-keys aggregation-col [:semantic-type])))))
 
+(defn sorted-offsets
+  "The earlier periods of `comparison`, nearest first: periods of the anchor's grain before whole years, then by `:n`."
+  [offsets]
+  (sort-by (juxt #(if (= (:unit %) :period) 0 1) :n) offsets))
+
 (defn- output-columns
   "The comparison columns that follow `aggregation-col`: per comparison in stage order, per earlier period nearest
   first, the comparison's outputs in the order earlier value, change, % change."
@@ -249,7 +254,7 @@
                          (compared-aggregations query stage-number comparison))
         :let       [grain   (effective-grain query stage-number comparison)
                     outputs (set (:outputs comparison))]
-        period     (sort-by :n (:offsets comparison))
+        period     (sorted-offsets (:offsets comparison))
         output     ordered-outputs
         :when      (contains? outputs output)]
     (output-column aggregation-col aggregation-name grain comparison period output)))
@@ -322,17 +327,18 @@
 
 (defn- name-periods
   "Give each period of `offsets` (maps of `:n` and `:unit`) a name. A period keeps the name of the old period with the
-  same `:n`, then left-over old names are reused in order (so changing \"1 year ago\" to \"2 years ago\" keeps its
-  column settings), then fresh `e<k>` names are used."
+  same `:n` and `:unit`, then left-over old names are reused in order (so changing \"1 year ago\" to \"2 years ago\"
+  keeps its column settings), then fresh `e<k>` names are used."
   [old-offsets offsets]
-  (let [old-by-n  (into {} (map (juxt :n :name)) old-offsets)
-        kept      (into #{} (keep (comp old-by-n :n)) offsets)
+  (let [period-key (juxt :n :unit)
+        old-by-n  (into {} (map (juxt period-key :name)) old-offsets)
+        kept      (into #{} (keep (comp old-by-n period-key)) offsets)
         left-over (into [] (comp (map :name) (remove kept)) old-offsets)]
     (loop [[period & more] offsets, left-over left-over, taken (set (map :name old-offsets)), acc []]
       (if-not period
         acc
         (let [period (select-keys period [:n :unit])]
-          (if-let [nm (old-by-n (:n period))]
+          (if-let [nm (old-by-n (period-key period))]
             (recur more left-over taken (conj acc (assoc period :name nm)))
             (if-let [nm (first left-over)]
               (recur more (rest left-over) taken (conj acc (assoc period :name nm)))
@@ -348,7 +354,7 @@
            :lib/uuid (or (:lib/uuid old) (str (random-uuid)))
            :name     comparison-name
            :anchor   (lib.options/uuid anchor)
-           :offsets  (name-periods (:offsets old) (sort-by :n (m/distinct-by :n offsets)))
+           :offsets  (name-periods (:offsets old) (sorted-offsets (m/distinct-by (juxt :n :unit) offsets)))
            :outputs  (into [] (filter (set outputs)) ordered-outputs)}
     (some? to-date)    (assoc :to-date (boolean to-date))
     (seq aggregations) (assoc :aggregations (mapv lib.options/uuid aggregations))))
@@ -396,11 +402,7 @@
 (defn- consecutive-from-1? [amounts]
   (= (sort amounts) (range 1 (inc (count amounts)))))
 
-(mu/defn offsets-label :- :string
-  "Label for the earlier periods of a comparison at `grain`: \"same month last year\", \"each of the last 3 years\",
-  \"1 and 3 years ago\"."
-  [grain   :- [:maybe :keyword]
-   offsets :- [:sequential :map]]
+(defn- single-unit-offsets-label [grain offsets]
   (let [offsets (sort-by :n offsets)
         unit    (:unit (first offsets))
         amounts (map :n offsets)
@@ -424,6 +426,16 @@
           (= unit :year) (i18n/tru "{0} years ago" nums)
           grain'         (i18n/tru "{0} {1} ago" nums (grains-name 2 grain'))
           :else          (i18n/tru "{0} periods ago" nums))))))
+
+(mu/defn offsets-label :- :string
+  "Label for the earlier periods of a comparison at `grain`: \"same month last year\", \"each of the last 3 years\",
+  \"1 and 3 years ago\", \"previous month and same month last year\"."
+  [grain   :- [:maybe :keyword]
+   offsets :- [:sequential :map]]
+  (let [{periods :period, years :year} (group-by :unit offsets)]
+    (if (and (seq periods) (seq years))
+      (i18n/tru "{0} and {1}" (single-unit-offsets-label grain periods) (single-unit-offsets-label grain years))
+      (single-unit-offsets-label grain offsets))))
 
 (defn- capitalize-first [s]
   (if (seq s) (str (u/upper-case-en (subs s 0 1)) (subs s 1)) s))

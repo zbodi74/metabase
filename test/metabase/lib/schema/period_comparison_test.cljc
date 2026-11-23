@@ -28,19 +28,20 @@
     (assoc comparison :aggregations ["00000000-0000-0000-0000-000000000003"])
     (assoc comparison :offsets [{:name "e1", :n 1, :unit :period}
                                 {:name "e2", :n 2, :unit :period}
-                                {:name "e3", :n 3, :unit :period}])))
+                                {:name "e3", :n 3, :unit :period}])
+    ;; mixed units, same :n
+    (assoc comparison :offsets [{:name "e1", :n 1, :unit :period}
+                                {:name "e2", :n 1, :unit :year}])))
 
 (deftest ^:parallel invalid-test
   (are [m] (not (mr/validate ::lib.schema.period-comparison/period-comparison m))
     (assoc comparison :offsets [])
     (assoc comparison :offsets [{:name "e1", :n 1, :unit :week}])
     (assoc comparison :offsets [{:name "e1", :n 0, :unit :year}])
-    ;; duplicate :n
+    ;; duplicate :n and :unit
     (assoc comparison :offsets [{:name "e1", :n 1, :unit :year} {:name "e2", :n 1, :unit :year}])
     ;; duplicate :name
     (assoc comparison :offsets [{:name "e1", :n 1, :unit :year} {:name "e1", :n 2, :unit :year}])
-    ;; mixed units
-    (assoc comparison :offsets [{:name "e1", :n 1, :unit :year} {:name "e2", :n 2, :unit :period}])
     ;; more than 3 periods
     (assoc comparison :offsets (for [n (range 1 5)] {:name (str "e" n), :n n, :unit :year}))
     (assoc comparison :offsets [{:name "e1", :n 1, :unit :year, :extra 1}])

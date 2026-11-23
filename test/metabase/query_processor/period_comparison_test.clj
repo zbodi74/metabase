@@ -230,4 +230,31 @@
                                 (< (abs (- (double expected) (double earlier))) 0.01)
                                 (= expected earlier))))
                           rows))
-              (is (< 0.5 (/ (count (filter #(some? (nth % 2)) rows)) (count rows)))))))))))
+              (is (< 0.5 (/ (count (filter #(some? (nth % 2)) rows)) (count rows))))))))
+      (testing "one comparison can mix the previous period and the same period last year"
+        (let [mp     (mt/metadata-provider)
+              plain  (-> (lib/query mp (lib.metadata/table mp (mt/id :orders)))
+                         (lib/aggregate (lib/sum (lib.metadata/field mp (mt/id :orders :total))))
+                         (lib/breakout (lib/with-temporal-bucket
+                                         (lib.metadata/field mp (mt/id :orders :created_at)) :week)))
+              query  (lib.period-comparison/add-period-comparison
+                      plain -1 {:anchor  (first (lib/breakouts plain))
+                                :offsets [{:n 1 :unit :year} {:n 1 :unit :period}]
+                                :outputs [:earlier-value]})
+              ->date #(t/local-date (subs (str %) 0 10))
+              oracle (into {} (map (fn [[d v]] [(->date d) v])) (mt/rows (qp/process-query plain)))
+              result (qp/process-query query)
+              rows   (mt/rows result)
+              close? (fn [expected actual]
+                       (if (and expected actual)
+                         (< (abs (- (double expected) (double actual))) 0.01)
+                         (= expected actual)))]
+          (testing "columns come nearest first: previous week, then 52 weeks back"
+            (is (= 4 (count (mt/cols result))))
+            (is (=? [{} {} {:display_name #"(?i).*previous week.*"} {:display_name #"(?i).*same week last year.*"}]
+                    (mt/cols result))))
+          (is (every? (fn [[d _ prev last-year]]
+                        (let [d (->date d)]
+                          (and (close? (oracle (t/minus d (t/weeks 1))) prev)
+                               (close? (oracle (t/minus d (t/weeks 52))) last-year))))
+                      rows)))))))

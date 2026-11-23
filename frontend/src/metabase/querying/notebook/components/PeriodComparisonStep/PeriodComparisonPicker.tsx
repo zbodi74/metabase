@@ -9,20 +9,11 @@ import {
   Group,
   Icon,
   NumberInput,
-  Radio,
   Select,
   Stack,
   Text,
 } from "metabase/ui";
 import * as Lib from "metabase-lib";
-
-type Mode =
-  | "previous"
-  | "last-year"
-  | "periods-ago"
-  | "years-ago"
-  | "last-n-years"
-  | "custom";
 
 const OUTPUTS: { value: Lib.PeriodComparisonOutput; label: () => string }[] = [
   { value: "earlier-value", label: () => t`Earlier value` },
@@ -32,21 +23,37 @@ const OUTPUTS: { value: Lib.PeriodComparisonOutput; label: () => string }[] = [
 
 type Offset = Pick<Lib.EarlierPeriod, "n" | "unit">;
 
+// The "Compare to" choices. Each one is a single earlier period; several can be
+// ticked at once, e.g. the previous day and the same day last year.
+type Choice = {
+  unit: Lib.PeriodComparisonUnit;
+  // a fixed n (1), or a user-editable n of at least 2
+  editable: boolean;
+};
+
+const CHOICES: Choice[] = [
+  { unit: "period", editable: false },
+  { unit: "period", editable: true },
+  { unit: "year", editable: false },
+  { unit: "year", editable: true },
+];
+
+const sameOffset = (a: Offset, b: Offset) => a.n === b.n && a.unit === b.unit;
+
+// The offset a choice stands for in `offsets`, if it is ticked
+function choiceOffset(choice: Choice, offsets: Offset[]) {
+  return offsets.find(
+    (o) => o.unit === choice.unit && (choice.editable ? o.n >= 2 : o.n === 1),
+  );
+}
+
 function range(from: number, to: number) {
   return Array.from({ length: to - from + 1 }, (_, i) => from + i);
 }
 
-function modeOf(offsets: Offset[]): Mode {
-  if (offsets.length === 1) {
-    const [{ n, unit }] = offsets;
-    if (unit === "period") {
-      return n === 1 ? "previous" : "periods-ago";
-    }
-    return n === 1 ? "last-year" : "years-ago";
-  }
-  const ns = offsets.map((o) => o.n).sort((a, b) => a - b);
-  const consecutive = ns.every((n, i) => n === i + 1);
-  return consecutive && offsets[0].unit === "year" ? "last-n-years" : "custom";
+function sortOffsets(offsets: Offset[]) {
+  const rank = (o: Offset) => (o.unit === "period" ? 0 : 1);
+  return [...offsets].sort((a, b) => rank(a) - rank(b) || a.n - b.n);
 }
 
 interface PeriodComparisonPickerProps {
@@ -91,37 +98,60 @@ export function PeriodComparisonPicker({
     Lib.AggregationClause[] | null
   >(comparison?.aggregations ?? null);
 
-  const mode = modeOf(offsets);
-  const [periodsAgo, setPeriodsAgo] = useState(
-    mode === "periods-ago" ? offsets[0].n : 3,
+  const grain = useMemo(() => {
+    const bucket = anchor ? Lib.temporalBucket(anchor) : null;
+    return bucket
+      ? Lib.displayInfo(query, stageIndex, bucket).shortName
+      : undefined;
+  }, [query, stageIndex, anchor]);
+  // at year grain, "same year last year" is the previous year
+  const choices = CHOICES.filter(
+    (c) => !(grain === "year" && c.unit === "year"),
   );
-  const [yearsAgo, setYearsAgo] = useState(
-    mode === "years-ago" ? offsets[0].n : 2,
-  );
-  const [lastNYears, setLastNYears] = useState(
-    mode === "last-n-years" ? offsets.length : Math.min(3, periodsLeft),
-  );
+
+  const [amounts, setAmounts] = useState<
+    Record<Lib.PeriodComparisonUnit, number>
+  >(() => ({
+    period: choiceOffset(CHOICES[1], offsets)?.n ?? 2,
+    year: choiceOffset(CHOICES[3], offsets)?.n ?? 2,
+  }));
 
   const label = (o: Offset[]) =>
     anchor ? Lib.periodComparisonOffsetsLabel(anchor, o) : "";
   const capitalized = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-  const offsetsFor = (m: Mode, n?: number): Offset[] => {
-    switch (m) {
-      case "previous":
-        return [{ n: 1, unit: "period" }];
-      case "last-year":
-        return [{ n: 1, unit: "year" }];
-      case "periods-ago":
-        return [{ n: n ?? periodsAgo, unit: "period" }];
-      case "years-ago":
-        return [{ n: n ?? yearsAgo, unit: "year" }];
-      case "last-n-years":
-        return range(1, n ?? lastNYears).map((n) => ({ n, unit: "year" }));
-      default:
-        return offsets;
+  const offsetFor = (choice: Choice): Offset => ({
+    unit: choice.unit,
+    n: choice.editable ? amounts[choice.unit] : 1,
+  });
+
+  const toggleChoice = (choice: Choice) => {
+    const current = choiceOffset(choice, offsets);
+    setOffsets(
+      current
+        ? offsets.filter((o) => o !== current)
+        : sortOffsets([...offsets, offsetFor(choice)]),
+    );
+  };
+
+  const changeAmount = (choice: Choice, n: number) => {
+    setAmounts({ ...amounts, [choice.unit]: n });
+    const current = choiceOffset(choice, offsets);
+    if (current) {
+      const next = { unit: choice.unit, n };
+      setOffsets(
+        sortOffsets([
+          ...offsets.filter((o) => o !== current && !sameOffset(o, next)),
+          next,
+        ]),
+      );
     }
   };
+
+  // periods ticked beyond what the choices show, e.g. a third year
+  const extraOffsets = offsets.filter(
+    (o) => !choices.some((c) => choiceOffset(c, offsets) === o),
+  );
 
   const isAggregationSelected = (aggregation: Lib.AggregationClause) =>
     selectedAggregations == null || selectedAggregations.includes(aggregation);
@@ -142,10 +172,12 @@ export function PeriodComparisonPicker({
     );
 
   const addAnotherPeriod = () => {
-    const unit = offsets[0]?.unit ?? "year";
-    const taken = new Set(offsets.map((o) => o.n));
+    const unit: Lib.PeriodComparisonUnit = grain === "year" ? "period" : "year";
+    const taken = new Set(
+      offsets.filter((o) => o.unit === unit).map((o) => o.n),
+    );
     const n = range(1, 99).find((n) => !taken.has(n)) ?? 1;
-    setOffsets([...offsets, { n, unit }].sort((a, b) => a.n - b.n));
+    setOffsets(sortOffsets([...offsets, { n, unit }]));
   };
 
   const parts: Lib.PeriodComparisonParts = {
@@ -170,11 +202,11 @@ export function PeriodComparisonPicker({
     <NumberInput
       size="xs"
       w="4rem"
-      min={1}
+      min={2}
       max={max}
       value={value}
       onChange={(v) => {
-        const n = Math.max(1, Math.min(max, Number(v) || 1));
+        const n = Math.max(2, Math.min(max, Number(v) || 2));
         onChange(n);
       }}
       onClick={(e) => e.stopPropagation()}
@@ -195,68 +227,41 @@ export function PeriodComparisonPicker({
         />
       )}
 
-      <Radio.Group
-        label={t`Compare to`}
-        value={mode}
-        // Radio.Group values are the Mode strings rendered below
-        onChange={(value) => setOffsets(offsetsFor(value as Mode))}
-      >
-        <Stack gap="sm" mt="xs">
-          <Radio
-            value="previous"
-            label={capitalized(label(offsetsFor("previous")))}
-          />
-          <Radio
-            value="last-year"
-            label={capitalized(label(offsetsFor("last-year")))}
-          />
-          <Group gap="xs" wrap="nowrap">
-            <Radio
-              value="periods-ago"
-              label={capitalized(label(offsetsFor("periods-ago")))}
-            />
-            {numberInput(periodsAgo, 99, (n) => {
-              setPeriodsAgo(n);
-              setOffsets(offsetsFor("periods-ago", n));
-            })}
-          </Group>
-          <Group gap="xs" wrap="nowrap">
-            <Radio
-              value="years-ago"
-              label={capitalized(label(offsetsFor("years-ago")))}
-            />
-            {numberInput(yearsAgo, 99, (n) => {
-              setYearsAgo(n);
-              setOffsets(offsetsFor("years-ago", n));
-            })}
-          </Group>
-          <Group gap="xs" wrap="nowrap">
-            <Radio
-              value="last-n-years"
-              disabled={periodsLeft < 2}
-              label={capitalized(label(offsetsFor("last-n-years")))}
-            />
-            {periodsLeft >= 2 &&
-              numberInput(lastNYears, periodsLeft, (n) => {
-                setLastNYears(n);
-                setOffsets(offsetsFor("last-n-years", n));
-              })}
-          </Group>
-          {mode === "custom" && (
-            <Radio value="custom" label={capitalized(label(offsets))} />
-          )}
-        </Stack>
-      </Radio.Group>
+      <Stack gap="sm" data-testid="period-comparison-choices">
+        <Text fw="bold" size="sm">{t`Compare to`}</Text>
+        {choices.map((choice) => {
+          const ticked = choiceOffset(choice, offsets);
+          const atCap = !ticked && offsets.length >= periodsLeft;
+          return (
+            <Group
+              key={`${choice.unit}-${choice.editable}`}
+              gap="xs"
+              wrap="nowrap"
+            >
+              <Checkbox
+                checked={ticked != null}
+                disabled={atCap}
+                label={capitalized(label([offsetFor(choice)]))}
+                onChange={() => toggleChoice(choice)}
+              />
+              {choice.editable &&
+                numberInput(amounts[choice.unit], 99, (n) =>
+                  changeAmount(choice, Math.max(2, n)),
+                )}
+            </Group>
+          );
+        })}
+      </Stack>
 
-      {offsets.length > 1 && (
+      {extraOffsets.length > 0 && (
         <Flex gap="xs" wrap="wrap" data-testid="period-comparison-periods">
-          {offsets.map((o) => (
+          {extraOffsets.map((o) => (
             <Button
-              key={o.n}
+              key={`${o.unit}-${o.n}`}
               size="compact-xs"
               variant="default"
               rightSection={<Icon name="close" size={10} />}
-              onClick={() => setOffsets(offsets.filter((x) => x.n !== o.n))}
+              onClick={() => setOffsets(offsets.filter((x) => x !== o))}
             >
               {label([o])}
             </Button>

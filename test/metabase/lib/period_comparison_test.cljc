@@ -324,6 +324,12 @@
               (:offsets (first (lib.period-comparison/period-comparisons
                                 (lib.period-comparison/update-period-comparison
                                  q1 -1 "cmp1" {:anchor anchor, :offsets [{:n 2 :unit :year}], :outputs [:change]})))))))
+    (testing "a comparison can mix units; periods are ordered nearest first and keep their names by :n and :unit"
+      (let [q2 (lib.period-comparison/update-period-comparison
+                q1 -1 "cmp1" {:anchor anchor, :offsets [{:n 1 :unit :year} {:n 1 :unit :period}], :outputs [:change]})
+            c2 (first (lib.period-comparison/period-comparisons q2))]
+        (is (=? [{:name "e2", :n 1, :unit :period} {:name "e1", :n 1, :unit :year}] (:offsets c2)))
+        (is (= "Previous month and same month last year · Change" (lib.period-comparison/comparison-label q2 -1 c2)))))
     (testing "remove drops the key when the last comparison goes"
       (is (not (contains? (lib.util/query-stage (lib.period-comparison/remove-period-comparison q1 -1 "cmp1") -1)
                           :period-comparisons))))))
@@ -334,4 +340,6 @@
     :month   [{:n 1 :unit :year} {:n 2 :unit :year} {:n 3 :unit :year}] "each of the last 3 years"
     :quarter [{:n 1 :unit :period} {:n 2 :unit :period}]                "each of the last 2 quarters"
     :month   [{:n 3 :unit :year} {:n 1 :unit :year}]                    "1 and 3 years ago"
-    :month   [{:n 2 :unit :period} {:n 4 :unit :period}]                "2 and 4 months ago"))
+    :month   [{:n 2 :unit :period} {:n 4 :unit :period}]                "2 and 4 months ago"
+    :day     [{:n 1 :unit :year} {:n 1 :unit :period}]                  "previous day and same day last year"
+    :month   [{:n 1 :unit :period} {:n 1 :unit :year} {:n 2 :unit :year}] "previous month and each of the last 2 years"))

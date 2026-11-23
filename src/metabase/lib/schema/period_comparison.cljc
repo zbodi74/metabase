@@ -33,13 +33,10 @@
    [:fn
     {:error/message "Earlier periods in a period comparison must have distinct :name values"}
     (partial distinct-by? :name)]
+   ;; units can be mixed, e.g. the previous month and the same month last year
    [:fn
-    {:error/message "Earlier periods in a period comparison must have distinct :n values"}
-    (partial distinct-by? :n)]
-   [:fn
-    {:error/message "Earlier periods in a period comparison must all have the same :unit"}
-    (fn [offsets]
-      (<= (count (into #{} (map :unit) offsets)) 1))]])
+    {:error/message "Earlier periods in a period comparison must have distinct :n and :unit pairs"}
+    (partial distinct-by? (juxt :n :unit))]])
 
 (mr/def ::period-comparison
   [:map

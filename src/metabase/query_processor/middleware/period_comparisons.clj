@@ -432,14 +432,14 @@
                            :when      (not (disabled (:name comparison)))
                            :let       [anchor (lib.period-comparison/anchor-breakout query stage-number comparison)
                                        grain  (lib.period-comparison/effective-grain query stage-number comparison)]
-                           period     (sort-by :n (:offsets comparison))]
+                           period     (lib.period-comparison/sorted-offsets (:offsets comparison))]
                        (earlier-join (lib.date-time/config query) stages anchor (breakout-ref anchor) grain comparison period))
         expressions  (for [aggregation aggregations
                            comparison  comparisons
                            :when       (some #(= (lib.options/uuid %) (:aggregation-uuid aggregation))
                                              (lib.period-comparison/compared-aggregations
                                               query stage-number comparison))
-                           period      (sort-by :n (:offsets comparison))
+                           period      (lib.period-comparison/sorted-offsets (:offsets comparison))
                            expression  (if (disabled (:name comparison))
                                          (null-expressions aggregation comparison period)
                                          (output-expressions aggregation comparison period))]
