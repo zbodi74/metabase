@@ -275,3 +275,63 @@
             query' (lib/remove-clause query sum)]
         (is (= ["CREATED_AT" "count" "count__cmp1_e1_change"]
                (mapv :name (lib/returned-columns query'))))))))
+
+;;; ------------------------------------------- lib operations (notebook) ------------------------------------------
+
+(deftest ^:parallel anchor-candidates-test
+  (testing "only truncation breakouts can anchor a comparison"
+    (is (= 1 (count (lib.period-comparison/anchor-candidates (base-query :month) -1))))
+    (is (= [] (lib.period-comparison/anchor-candidates (base-query :month-of-year) -1)))
+    (is (not (lib.period-comparison/can-add-period-comparison? (base-query :month-of-year) -1)))))
+
+(deftest ^:parallel add-update-remove-test
+  (let [q0     (base-query :month)
+        anchor (first (lib/breakouts q0))
+        q1     (lib.period-comparison/add-period-comparison
+                q0 -1 {:anchor anchor, :offsets [{:n 1 :unit :year}], :outputs [:percent-change :earlier-value]})
+        c1     (first (lib.period-comparison/period-comparisons q1))]
+    (testing "add names the comparison and its periods, and orders outputs"
+      (is (=? {:name    "cmp1"
+               :anchor  (lib.options/uuid anchor)
+               :offsets [{:name "e1", :n 1, :unit :year}]
+               :outputs [:earlier-value :percent-change]}
+              c1))
+      (is (not (contains? c1 :aggregations)))
+      (is (= "Same month last year · Earlier value, % change"
+             (lib.period-comparison/comparison-label q1 -1 c1))))
+    (testing "a second comparison gets the next name and can list aggregations"
+      (let [q2 (lib.period-comparison/add-period-comparison
+                q1 -1 {:anchor anchor, :offsets [{:n 1 :unit :period}], :outputs [:change]
+                       :aggregations [(second (lib/aggregations q1))]})]
+        (is (=? [{:name "cmp1"}
+                 {:name "cmp2", :aggregations [(lib.options/uuid (second (lib/aggregations q1)))]}]
+                (lib.period-comparison/period-comparisons q2)))
+        (is (not (lib.period-comparison/can-add-period-comparison? q2 -1)) "two comparisons is the cap")))
+    (testing "update keeps the comparison's name and uuid, and reuses period names"
+      (let [q2 (lib.period-comparison/update-period-comparison
+                q1 -1 "cmp1" {:anchor anchor, :offsets [{:n 3 :unit :year} {:n 1 :unit :year} {:n 2 :unit :year}]
+                              :outputs [:percent-change]})
+            c2 (first (lib.period-comparison/period-comparisons q2))]
+        (is (=? {:name     "cmp1"
+                 :lib/uuid (:lib/uuid c1)
+                 :offsets  [{:name "e1", :n 1} {:name "e2", :n 2} {:name "e3", :n 3}]}
+                c2))
+        (is (= "Each of the last 3 years · % change" (lib.period-comparison/comparison-label q2 -1 c2)))
+        (is (= 0 (lib.period-comparison/earlier-periods-left q2 -1 nil)))
+        (is (= 3 (lib.period-comparison/earlier-periods-left q2 -1 "cmp1")))))
+    (testing "changing a single period's n keeps its name, so its column settings follow"
+      (is (=? [{:name "e1", :n 2}]
+              (:offsets (first (lib.period-comparison/period-comparisons
+                                (lib.period-comparison/update-period-comparison
+                                 q1 -1 "cmp1" {:anchor anchor, :offsets [{:n 2 :unit :year}], :outputs [:change]})))))))
+    (testing "remove drops the key when the last comparison goes"
+      (is (not (contains? (lib.util/query-stage (lib.period-comparison/remove-period-comparison q1 -1 "cmp1") -1)
+                          :period-comparisons))))))
+
+(deftest ^:parallel offsets-label-test
+  (are [grain offsets expected] (= expected (lib.period-comparison/offsets-label grain offsets))
+    :month   [{:n 1 :unit :year}]                                       "same month last year"
+    :month   [{:n 1 :unit :year} {:n 2 :unit :year} {:n 3 :unit :year}] "each of the last 3 years"
+    :quarter [{:n 1 :unit :period} {:n 2 :unit :period}]                "each of the last 2 quarters"
+    :month   [{:n 3 :unit :year} {:n 1 :unit :year}]                    "1 and 3 years ago"
+    :month   [{:n 2 :unit :period} {:n 4 :unit :period}]                "2 and 4 months ago"))

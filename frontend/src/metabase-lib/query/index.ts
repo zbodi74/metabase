@@ -21,6 +21,7 @@ export * from "./metrics";
 export * from "./native";
 export * from "./order_by";
 export * from "./page";
+export * from "./period_comparison";
 export * from "./query";
 export * from "./segments";
 export * from "./temporal_bucket";

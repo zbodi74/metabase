@@ -1,11 +1,15 @@
 import { t } from "ttag";
 
-import { Box, Flex } from "metabase/ui";
+import { Box, Flex, Stack } from "metabase/ui";
 import * as Lib from "metabase-lib";
 
 import type { NotebookStepProps } from "../../types";
 import { AggregateStep } from "../AggregateStep";
 import { BreakoutStep } from "../BreakoutStep";
+import {
+  PeriodComparisonStep,
+  hasPeriodComparisonRow,
+} from "../PeriodComparisonStep";
 
 export function SummarizeStep({
   step,
@@ -18,8 +22,10 @@ export function SummarizeStep({
 
   const hasBreakouts = Lib.breakouts(step.query, step.stageIndex).length > 0;
   const showBreakouts = !isMetric && (!readOnly || hasBreakouts);
+  const showComparisons =
+    !isMetric && hasPeriodComparisonRow(step.query, step.stageIndex);
 
-  return (
+  const row = (
     <Flex
       align={{ md: "center" }}
       direction={{ base: "column", md: "row" }}
@@ -47,5 +53,22 @@ export function SummarizeStep({
         </Box>
       )}
     </Flex>
+  );
+
+  if (!showComparisons) {
+    return row;
+  }
+
+  return (
+    <Stack gap="sm">
+      {row}
+      <PeriodComparisonStep
+        step={step}
+        color={color}
+        isLastOpened={false}
+        readOnly={readOnly}
+        {...props}
+      />
+    </Stack>
   );
 }

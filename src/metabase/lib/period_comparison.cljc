@@ -8,8 +8,9 @@
   Note for the query processor: when a comparison has [[problems]], its columns are still returned, filled with NULL.
   Build those NULLs as an always-false `:case` over the aggregation column rather than `[:value {...} nil]`; an untyped
   NULL literal comes back from Postgres as `:type/Text`, the `:case` keeps the aggregation's type."
-  (:refer-clojure :exclude [empty? not-empty select-keys some #?(:clj for)])
+  (:refer-clojure :exclude [empty? mapv not-empty select-keys some #?(:clj for)])
   (:require
+   [clojure.string :as str]
    [medley.core :as m]
    [metabase.lib.options :as lib.options]
    [metabase.lib.schema :as lib.schema]
@@ -22,7 +23,7 @@
    [metabase.util :as u]
    [metabase.util.i18n :as i18n]
    [metabase.util.malli :as mu]
-   [metabase.util.performance :refer [empty? not-empty select-keys some #?(:clj for)]]))
+   [metabase.util.performance :refer [empty? mapv not-empty select-keys some #?(:clj for)]]))
 
 (def supported-grains
   "Anchor temporal units the prototype can compare at."
@@ -145,7 +146,7 @@
   "Label for an earlier period at `grain`, e.g. \"same month last year\", \"2 years ago\" or \"previous quarter\".
   Without a usable `grain` the label is generic."
   [grain            :- [:maybe :keyword]
-   {:keys [n unit]} :- ::lib.schema.period-comparison/earlier-period]
+   {:keys [n unit]} :- [:map [:n pos-int?] [:unit [:ref ::lib.schema.period-comparison/unit]]]]
   (let [grain (when (contains? lib.schema.temporal-bucketing/datetime-truncation-units grain)
                 grain)]
     (cond
@@ -278,3 +279,167 @@
   "The period-comparison columns among `cols`, a stage's returned columns."
   [cols :- [:maybe [:sequential :map]]]
   (filterv #(= (:lib/source %) :source/period-comparison) cols))
+
+;;; ---------------------------------------------- lib operations -------------------------------------------------
+;;; Used by the notebook's "Compare to" row. Comparisons are addressed by their stage-unique `:name`.
+
+(mu/defn anchor-candidates :- [:sequential :mbql.clause/field]
+  "Breakouts of the stage that a comparison can be based on: those with a date truncation unit (not an extraction such
+  as \"Month of year\"). The grain may still be one the prototype can't compare at; see [[problems]]."
+  [query        :- ::lib.schema/query
+   stage-number :- :int]
+  (into []
+        (filter #(contains? lib.schema.temporal-bucketing/datetime-truncation-units
+                            (lib.temporal-bucket/raw-temporal-bucket %)))
+        (:breakout (lib.util/query-stage query stage-number))))
+
+(mu/defn can-add-period-comparison? :- :boolean
+  "Whether one more comparison (with one earlier period) fits on the stage."
+  [query        :- ::lib.schema/query
+   stage-number :- :int]
+  (let [comparisons (period-comparisons query stage-number)]
+    (boolean
+     (and (seq (anchor-candidates query stage-number))
+          (< (count comparisons) max-comparisons)
+          (< (reduce + 0 (map (comp count :offsets) comparisons)) max-earlier-periods)))))
+
+(mu/defn earlier-periods-left :- :int
+  "How many more earlier periods the stage can take, over all its comparisons, not counting the ones of the comparison
+  named `except-name` (the one being edited)."
+  [query        :- ::lib.schema/query
+   stage-number :- :int
+   except-name  :- [:maybe :string]]
+  (- max-earlier-periods
+     (reduce + 0 (for [c (period-comparisons query stage-number)
+                       :when (not= (:name c) except-name)]
+                   (count (:offsets c))))))
+
+(defn- next-name
+  "The first `prefix<k>` (k from 1) not in `taken`."
+  [prefix taken]
+  (let [taken (set taken)]
+    (m/find-first (complement taken) (map #(str prefix %) (iterate inc 1)))))
+
+(defn- name-periods
+  "Give each period of `offsets` (maps of `:n` and `:unit`) a name. A period keeps the name of the old period with the
+  same `:n`, then left-over old names are reused in order (so changing \"1 year ago\" to \"2 years ago\" keeps its
+  column settings), then fresh `e<k>` names are used."
+  [old-offsets offsets]
+  (let [old-by-n  (into {} (map (juxt :n :name)) old-offsets)
+        kept      (into #{} (keep (comp old-by-n :n)) offsets)
+        left-over (into [] (comp (map :name) (remove kept)) old-offsets)]
+    (loop [[period & more] offsets, left-over left-over, taken (set (map :name old-offsets)), acc []]
+      (if-not period
+        acc
+        (let [period (select-keys period [:n :unit])]
+          (if-let [nm (old-by-n (:n period))]
+            (recur more left-over taken (conj acc (assoc period :name nm)))
+            (if-let [nm (first left-over)]
+              (recur more (rest left-over) taken (conj acc (assoc period :name nm)))
+              (let [nm (next-name "e" taken)]
+                (recur more left-over (conj taken nm) (conj acc (assoc period :name nm)))))))))))
+
+(defn- build-comparison
+  "A `:period-comparisons` entry from `parts`: `:anchor` (a breakout clause), `:offsets` (`:n`/`:unit` maps),
+  `:outputs`, optional `:to-date`, and `:aggregations` (aggregation clauses, or nil for all). `old` is the entry being
+  replaced, if any."
+  [old comparison-name {:keys [anchor offsets outputs to-date aggregations]}]
+  (cond-> {:lib/type :mbql/period-comparison
+           :lib/uuid (or (:lib/uuid old) (str (random-uuid)))
+           :name     comparison-name
+           :anchor   (lib.options/uuid anchor)
+           :offsets  (name-periods (:offsets old) (sort-by :n (m/distinct-by :n offsets)))
+           :outputs  (into [] (filter (set outputs)) ordered-outputs)}
+    (some? to-date)    (assoc :to-date (boolean to-date))
+    (seq aggregations) (assoc :aggregations (mapv lib.options/uuid aggregations))))
+
+(mu/defn add-period-comparison :- ::lib.schema/query
+  "Add a comparison built from `parts` (see [[build-comparison]]) to the stage. It gets the next unused `cmp<k>` name."
+  [query        :- ::lib.schema/query
+   stage-number :- :int
+   parts        :- :map]
+  (lib.util/update-query-stage
+   query stage-number
+   (fn [stage]
+     (let [nm (next-name "cmp" (map :name (:period-comparisons stage)))]
+       (update stage :period-comparisons (fnil conj []) (build-comparison nil nm parts))))))
+
+(mu/defn update-period-comparison :- ::lib.schema/query
+  "Replace the comparison named `comparison-name` with one built from `parts`, keeping its name, its UUID, and the names
+  of its periods where it can."
+  [query           :- ::lib.schema/query
+   stage-number    :- :int
+   comparison-name :- :string
+   parts           :- :map]
+  (lib.util/update-query-stage
+   query stage-number
+   update :period-comparisons
+   (fn [comparisons]
+     (mapv #(if (= (:name %) comparison-name)
+              (build-comparison % comparison-name parts)
+              %)
+           comparisons))))
+
+(mu/defn remove-period-comparison :- ::lib.schema/query
+  "Remove the comparison named `comparison-name` from the stage."
+  [query           :- ::lib.schema/query
+   stage-number    :- :int
+   comparison-name :- :string]
+  (lib.util/update-query-stage
+   query stage-number
+   (fn [stage]
+     (let [comparisons (into [] (remove #(= (:name %) comparison-name)) (:period-comparisons stage))]
+       (if (seq comparisons)
+         (assoc stage :period-comparisons comparisons)
+         (dissoc stage :period-comparisons))))))
+
+(defn- consecutive-from-1? [amounts]
+  (= (sort amounts) (range 1 (inc (count amounts)))))
+
+(mu/defn offsets-label :- :string
+  "Label for the earlier periods of a comparison at `grain`: \"same month last year\", \"each of the last 3 years\",
+  \"1 and 3 years ago\"."
+  [grain   :- [:maybe :keyword]
+   offsets :- [:sequential :map]]
+  (let [offsets (sort-by :n offsets)
+        unit    (:unit (first offsets))
+        amounts (map :n offsets)
+        grain'  (when (contains? lib.schema.temporal-bucketing/datetime-truncation-units grain) grain)]
+    (cond
+      (= 1 (count offsets))
+      (period-label grain (first offsets))
+
+      (and (consecutive-from-1? amounts) (= unit :year))
+      (i18n/tru "each of the last {0} years" (count amounts))
+
+      (and (consecutive-from-1? amounts) grain')
+      (i18n/tru "each of the last {0} {1}" (count amounts) (grains-name (count amounts) grain'))
+
+      (consecutive-from-1? amounts)
+      (i18n/tru "each of the last {0} periods" (count amounts))
+
+      :else
+      (let [nums (str (str/join ", " (butlast amounts)) " " (i18n/tru "and") " " (last amounts))]
+        (cond
+          (= unit :year) (i18n/tru "{0} years ago" nums)
+          grain'         (i18n/tru "{0} {1} ago" nums (grains-name 2 grain'))
+          :else          (i18n/tru "{0} periods ago" nums))))))
+
+(defn- capitalize-first [s]
+  (if (seq s) (str (u/upper-case-en (subs s 0 1)) (subs s 1)) s))
+
+(mu/defn comparison-label :- :string
+  "Pill text for a comparison, e.g. \"Same month last year · % change\" or \"Each of the last 3 years · Earlier value,
+  % change\"."
+  [query        :- ::lib.schema/query
+   stage-number :- :int
+   comparison   :- ::lib.schema.period-comparison/period-comparison]
+  (let [grain   (effective-grain query stage-number comparison)
+        outputs (filter (set (:outputs comparison)) ordered-outputs)]
+    (str (capitalize-first (offsets-label grain (:offsets comparison)))
+         " · "
+         (str/join ", " (map #(case %
+                                :earlier-value  (i18n/tru "Earlier value")
+                                :change         (i18n/tru "Change")
+                                :percent-change (i18n/tru "% change"))
+                             outputs)))))

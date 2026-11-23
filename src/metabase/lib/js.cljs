@@ -85,7 +85,9 @@
    [metabase.lib.metadata.protocols :as lib.metadata.protocols]
    [metabase.lib.native :as lib.native]
    [metabase.lib.normalize :as lib.normalize]
+   [metabase.lib.options :as lib.options]
    [metabase.lib.order-by :as lib.order-by]
+   [metabase.lib.period-comparison :as lib.period-comparison]
    [metabase.lib.query.test-spec :as lib.query.test-spec]
    [metabase.lib.schema.ref :as lib.schema.ref]
    [metabase.lib.types.isa :as lib.types.isa]
@@ -2848,3 +2850,88 @@
   "Generates an expression name that's unique in the query."
   [the-query stage-number suggested-name]
   (lib.expression/unique-expression-name the-query stage-number suggested-name))
+
+;; # Period comparisons (prototype of #54699)
+;;
+;; Comparisons are passed to JS as plain objects and addressed by their stage-unique `name`. The anchor and the listed
+;; aggregations are the stage's own (opaque) breakout and aggregation clauses.
+
+(defn- period-comparison->js
+  [a-query stage-number comparison]
+  (let [stage        (lib.util/query-stage a-query stage-number)
+        listed       (when-let [uuids (some-> (:aggregations comparison) set)]
+                       (to-array (clojure.core/filter #(contains? uuids (lib.options/uuid %)) (:aggregation stage))))]
+    #js {:name         (:name comparison)
+         :anchor       (lib.period-comparison/anchor-breakout a-query stage-number comparison)
+         :offsets      (to-array (map (fn [{:keys [n unit] nm :name}]
+                                        #js {:name nm, :n n, :unit (name unit)})
+                                      (:offsets comparison)))
+         :toDate       (:to-date comparison)
+         :outputs      (to-array (map name (:outputs comparison)))
+         :aggregations listed
+         :label        (lib.period-comparison/comparison-label a-query stage-number comparison)
+         :problems     (to-array (map :message (lib.period-comparison/problems a-query stage-number comparison)))}))
+
+(defn- js->period-comparison-parts
+  [^js parts]
+  {:anchor       (.-anchor parts)
+   :offsets      (mapv (fn [^js o] {:n (.-n o), :unit (keyword (.-unit o))}) (.-offsets parts))
+   :outputs      (mapv keyword (.-outputs parts))
+   :to-date      (.-toDate parts)
+   :aggregations (some-> (.-aggregations parts) seq vec)})
+
+(defn ^:export period-comparisons
+  "The stage's period comparisons as plain JS objects: `name`, `anchor` (breakout clause), `offsets`
+  (`{name, n, unit}`), `toDate`, `outputs`, `aggregations` (aggregation clauses, or null for all), `label` (pill text)
+  and `problems` (messages; empty when the comparison can run)."
+  [a-query stage-number]
+  (to-array (map #(period-comparison->js a-query stage-number %)
+                 (lib.period-comparison/period-comparisons a-query stage-number))))
+
+(defn ^:export period-comparison-anchors
+  "Breakout clauses of the stage that a period comparison can be based on."
+  [a-query stage-number]
+  (to-array (lib.period-comparison/anchor-candidates a-query stage-number)))
+
+(defn ^:export can-add-period-comparison
+  "Whether another period comparison fits on the stage."
+  [a-query stage-number]
+  (lib.period-comparison/can-add-period-comparison? a-query stage-number))
+
+(defn ^:export period-comparison-periods-left
+  "How many earlier periods the comparison named `comparison-name` (or a new one, when null) may have."
+  [a-query stage-number comparison-name]
+  (lib.period-comparison/earlier-periods-left a-query stage-number comparison-name))
+
+(defn ^:export period-comparison-label
+  "Pill text for unsaved `parts` on the stage, e.g. \"Same month last year · % change\"."
+  [a-query stage-number parts]
+  (let [q (lib.period-comparison/add-period-comparison
+           (lib.util/update-query-stage a-query stage-number dissoc :period-comparisons)
+           stage-number
+           (js->period-comparison-parts parts))]
+    (lib.period-comparison/comparison-label q stage-number (first (lib.period-comparison/period-comparisons q stage-number)))))
+
+(defn ^:export add-period-comparison
+  "Add a period comparison built from `parts` (`{anchor, offsets: [{n, unit}], outputs, toDate?, aggregations?}`)."
+  [a-query stage-number parts]
+  (lib.period-comparison/add-period-comparison a-query stage-number (js->period-comparison-parts parts)))
+
+(defn ^:export update-period-comparison
+  "Replace the period comparison named `comparison-name` with one built from `parts`."
+  [a-query stage-number comparison-name parts]
+  (lib.period-comparison/update-period-comparison a-query stage-number comparison-name
+                                                  (js->period-comparison-parts parts)))
+
+(defn ^:export remove-period-comparison
+  "Remove the period comparison named `comparison-name`."
+  [a-query stage-number comparison-name]
+  (lib.period-comparison/remove-period-comparison a-query stage-number comparison-name))
+
+(defn ^:export period-comparison-offsets-label
+  "Label for earlier periods (`[{n, unit}]`) at the grain of breakout `anchor`, e.g. \"same month last year\" or \"each
+  of the last 3 years\"."
+  [anchor offsets]
+  (lib.period-comparison/offsets-label
+   (lib.core/raw-temporal-bucket anchor)
+   (mapv (fn [^js o] {:n (.-n o), :unit (keyword (.-unit o))}) offsets)))
