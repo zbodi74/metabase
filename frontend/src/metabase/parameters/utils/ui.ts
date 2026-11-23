@@ -22,6 +22,8 @@ export function getParameterIconName(
       return "number";
     case "temporal-unit":
       return "clock";
+    case "period-comparison": // Prototype of #54699
+      return "compare";
     case "boolean":
       return "io";
     case "id":

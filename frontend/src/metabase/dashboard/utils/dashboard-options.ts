@@ -32,6 +32,19 @@ export function getDashboardParameterSections(): ParameterSection[] {
         },
       ],
     },
+    // Prototype of #54699: sets what a question's "Compare to an earlier period" compares with
+    {
+      id: "period-comparison",
+      name: t`Compare to`,
+      description: t`Previous period or last year`,
+      options: [
+        {
+          name: t`Compare to`,
+          type: "period-comparison",
+          sectionId: "period-comparison",
+        },
+      ],
+    },
     {
       id: "location",
       name: t`Location`,
@@ -85,7 +98,7 @@ export function getDefaultOptionForParameterSectionMap(): Record<
   for (const section of sections) {
     const { id: sectionId, options } = section;
 
-    if (sectionId === "temporal-unit") {
+    if (sectionId === "temporal-unit" || sectionId === "period-comparison") {
       map[sectionId] = options[0];
       continue;
     }

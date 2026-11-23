@@ -212,7 +212,7 @@ export function PeriodComparisonPicker({
     onChange: (n: number) => void,
   ) => (
     <NumberInput
-      size="xs"
+      size="sm"
       w="4rem"
       min={2}
       max={max}
@@ -234,7 +234,7 @@ export function PeriodComparisonPicker({
             value: String(i),
             label: Lib.displayInfo(query, stageIndex, a).longDisplayName,
           }))}
-          value={String(Math.max(0, anchors.indexOf(anchor)))}
+          value={String(Math.max(0, anchor ? anchors.indexOf(anchor) : 0))}
           onChange={(value) => value != null && setAnchor(anchors[+value])}
         />
       )}
@@ -283,7 +283,7 @@ export function PeriodComparisonPicker({
               )}
               <Text
                 size="md"
-                c={atCap ? "text-tertiary" : undefined}
+                c={atCap ? "text-disabled" : undefined}
                 style={{ cursor: atCap ? "default" : "pointer" }}
                 onClick={() => !atCap && toggleChoice(choice)}
               >
@@ -299,7 +299,7 @@ export function PeriodComparisonPicker({
           {extraOffsets.map((o) => (
             <Button
               key={`${o.unit}-${o.n}`}
-              size="compact-xs"
+              size="compact-sm"
               variant="default"
               rightSection={<Icon name="close" size={10} />}
               onClick={() => setOffsets(offsets.filter((x) => x !== o))}
@@ -356,12 +356,12 @@ export function PeriodComparisonPicker({
       )}
 
       {comparison && comparison.problems.length > 0 && (
-        <Text c="warning" size="sm">
+        <Text c="feedback-warning" size="sm">
           {comparison.problems.join(" ")}
         </Text>
       )}
       {tooManyPeriods && (
-        <Text c="error" size="sm">
+        <Text c="feedback-negative" size="sm">
           {t`Up to 3 earlier periods per question`}
         </Text>
       )}

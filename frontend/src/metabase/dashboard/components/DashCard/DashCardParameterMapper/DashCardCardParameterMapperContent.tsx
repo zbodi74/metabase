@@ -26,7 +26,10 @@ import {
   isVirtualDashCard,
 } from "metabase/utils/dashboard";
 import type Question from "metabase-lib/v1/Question";
-import { isTemporalUnitParameter } from "metabase-lib/v1/parameters/utils/parameter-type";
+import {
+  isPeriodComparisonParameter,
+  isTemporalUnitParameter,
+} from "metabase-lib/v1/parameters/utils/parameter-type";
 import type {
   Card,
   DashboardCard,
@@ -78,8 +81,11 @@ export const DashCardCardParameterMapperContent = ({
 }: DashCardCardParameterMapperContentProps) => {
   const isVirtual = isVirtualDashCard(dashcard);
   const virtualCardType = getVirtualCardType(dashcard);
+  // Prototype of #54699: "Compare to" is not a filter either, so it gets the "Connect to" header
   const isTemporalUnit =
-    editingParameter != null && isTemporalUnitParameter(editingParameter);
+    editingParameter != null &&
+    (isTemporalUnitParameter(editingParameter) ||
+      isPeriodComparisonParameter(editingParameter));
 
   const dispatch = useDispatch();
 

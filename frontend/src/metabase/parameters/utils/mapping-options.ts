@@ -17,6 +17,7 @@ import {
   dimensionTagFilterForParameter,
   variableTagFilterForParameter,
 } from "metabase-lib/v1/parameters/utils/filters";
+import { isPeriodComparisonParameter } from "metabase-lib/v1/parameters/utils/parameter-type";
 import {
   buildColumnTarget,
   buildTemplateTagDimensionTarget,
@@ -246,6 +247,11 @@ export function getParameterMappingOptions(
     );
 
     return options;
+  }
+
+  // Prototype of #54699: native queries have no `period-comparisons` to connect to
+  if (parameter && isPeriodComparisonParameter(parameter)) {
+    return [];
   }
 
   const query = question.query();

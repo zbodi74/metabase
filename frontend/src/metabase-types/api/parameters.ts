@@ -35,6 +35,7 @@ export type ParameterType =
   | "id"
   | "category" // x-rays only
   | "temporal-unit"
+  | "period-comparison" // Prototype of #54699
   | string; // x-rays generate broken parameter types not in the list
 
 export type ParameterId = string;

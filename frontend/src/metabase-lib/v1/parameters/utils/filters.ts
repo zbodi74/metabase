@@ -66,6 +66,9 @@ function isParameterCompatibleWithColumn(
       );
     case "temporal-unit":
       return isTemporalBucketable;
+    // Prototype of #54699
+    case "period-comparison":
+      return isTemporal;
     default:
       return false;
   }

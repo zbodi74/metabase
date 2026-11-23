@@ -16,6 +16,7 @@ type OperatorType = "date" | "number" | "string" | "id";
 export type ParameterSectionId =
   | "date"
   | "temporal-unit"
+  | "period-comparison" // Prototype of #54699
   | "location"
   | "string"
   | "number"

@@ -215,7 +215,11 @@ function ScalarComponent(
   );
 }
 
-type ComparisonLine = { key: string; text: string; tone: string };
+type ComparisonLine = {
+  key: string;
+  text: string;
+  tone: "feedback-positive" | "feedback-negative" | "text-secondary";
+};
 
 function getPeriodComparisonLines(
   cols: DatasetColumn[],
@@ -244,7 +248,7 @@ function getPeriodComparisonLines(
       {
         key: col.name,
         text: `${arrow} ${amount} vs ${vs}`.trim(),
-        tone: pct > 0 ? "success" : pct < 0 ? "error" : "text-secondary",
+        tone: pct > 0 ? "feedback-positive" : pct < 0 ? "feedback-negative" : "text-secondary",
       },
     ];
   });

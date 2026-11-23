@@ -21,12 +21,14 @@ import {
   isBooleanParameter,
   isDateParameter,
   isNumberParameter,
+  isPeriodComparisonParameter,
   isTemporalUnitParameter,
 } from "metabase-lib/v1/parameters/utils/parameter-type";
 import { getIsMultiSelect } from "metabase-lib/v1/parameters/utils/parameter-values";
 
 import { NumberInputWidget } from "./widgets/NumberInputWidget";
 import { ParameterFieldWidget } from "./widgets/ParameterFieldWidget/ParameterFieldWidget";
+import { PeriodComparisonWidget } from "./widgets/PeriodComparisonWidget";
 import { StringInputWidget } from "./widgets/StringInputWidget";
 import { TemporalUnitWidget } from "./widgets/TemporalUnitWidget";
 import { TextWidget } from "./widgets/TextWidget";
@@ -90,6 +92,17 @@ export const ParameterDropdownWidget = ({
     }
 
     return null;
+  }
+
+  // Prototype of #54699
+  if (isPeriodComparisonParameter(parameter)) {
+    return (
+      <PeriodComparisonWidget
+        value={value}
+        setValue={setValue}
+        onClose={() => onPopoverClose?.()}
+      />
+    );
   }
 
   if (isTemporalUnitParameter(parameter)) {

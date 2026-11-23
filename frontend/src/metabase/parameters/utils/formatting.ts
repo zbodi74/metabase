@@ -12,6 +12,7 @@ import {
   getParameterType,
   isDateParameter,
   isFieldFilterParameter,
+  isPeriodComparisonParameter,
   isTemporalUnitParameter,
 } from "metabase-lib/v1/parameters/utils/parameter-type";
 import type {
@@ -21,6 +22,7 @@ import type {
 } from "metabase-types/api";
 
 import { formatDateValue } from "./date-formatting";
+import { getPeriodComparisonChoiceLabel } from "./period-comparison";
 
 function inferValueType(parameter: UiParameter) {
   const type = getParameterType(parameter);
@@ -63,6 +65,11 @@ export function formatParameterValue(
 
   if (isTemporalUnitParameter(parameter)) {
     return typeof value === "string" ? Lib.describeTemporalUnit(value) : null;
+  }
+
+  // Prototype of #54699
+  if (isPeriodComparisonParameter(parameter)) {
+    return getPeriodComparisonChoiceLabel(value);
   }
 
   if (isFieldFilterParameter(parameter)) {

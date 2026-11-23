@@ -19,7 +19,10 @@ import type {
 import { isDimensionTarget } from "metabase-types/guards";
 
 import { columnFilterForParameter } from "./filters";
-import { isTemporalUnitParameter } from "./parameter-type";
+import {
+  isPeriodComparisonParameter,
+  isTemporalUnitParameter,
+} from "./parameter-type";
 
 export function isParameterVariableTarget(
   target: ParameterTarget,
@@ -210,6 +213,13 @@ export function getParameterColumns(
     return { query: nextQuery, columns };
   }
 
+  if (parameter && isPeriodComparisonParameter(parameter)) {
+    return {
+      query: nextQuery,
+      columns: getPeriodComparisonColumns(query, nextQuery, parameter),
+    };
+  }
+
   const availableColumns = getFilterableColumns(nextQuery, opts);
   const columns = parameter
     ? availableColumns.filter(({ column, stageIndex }) =>
@@ -231,6 +241,36 @@ function getTemporalColumns(query: Lib.Query, stageIndex: number) {
     column,
     group,
   }));
+}
+
+// Prototype of #54699: a "Compare to" parameter can only be connected to a stage that has
+// `period-comparisons`. It offers that stage's date groupings, or its date columns when the
+// comparison has no date grouping (a KPI compared with the date filter's range).
+function getPeriodComparisonColumns(
+  query: Lib.Query,
+  nextQuery: Lib.Query,
+  parameter: Parameter,
+) {
+  return Lib.stageIndexes(query)
+    .filter(
+      (stageIndex) => Lib.periodComparisons(query, stageIndex).length > 0,
+    )
+    .flatMap((stageIndex) => {
+      const isCompatible = columnFilterForParameter(
+        nextQuery,
+        stageIndex,
+        parameter,
+      );
+      const breakoutColumns = getTemporalColumns(nextQuery, stageIndex).filter(
+        ({ column }) => isCompatible(column),
+      );
+      if (breakoutColumns.length > 0) {
+        return breakoutColumns;
+      }
+      return getFilterableColumns(nextQuery)
+        .filter((item) => item.stageIndex === stageIndex)
+        .filter(({ column }) => isCompatible(column));
+    });
 }
 
 function getFilterableColumns(

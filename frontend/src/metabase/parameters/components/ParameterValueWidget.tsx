@@ -15,6 +15,7 @@ import type { UiParameter } from "metabase-lib/v1/parameters/types";
 import {
   isBooleanParameter,
   isDateParameter,
+  isPeriodComparisonParameter,
   isStringParameter,
   isTemporalUnitParameter,
 } from "metabase-lib/v1/parameters/utils/parameter-type";
@@ -327,6 +328,7 @@ function hasNoPopover(parameter: UiParameter) {
   if (
     isDateParameter(parameter) ||
     isTemporalUnitParameter(parameter) ||
+    isPeriodComparisonParameter(parameter) || // Prototype of #54699
     isBooleanParameter(parameter)
   ) {
     return false;

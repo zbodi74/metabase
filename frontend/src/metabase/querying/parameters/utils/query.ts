@@ -4,7 +4,10 @@ import { getDateFilterClause } from "metabase/querying/filters/utils/dates";
 import { isNotNull } from "metabase/utils/types";
 import * as Lib from "metabase-lib";
 import type Question from "metabase-lib/v1/Question";
-import { isTemporalUnitParameter } from "metabase-lib/v1/parameters/utils/parameter-type";
+import {
+  isPeriodComparisonParameter,
+  isTemporalUnitParameter,
+} from "metabase-lib/v1/parameters/utils/parameter-type";
 import type {
   ParameterDimensionTarget,
   ParameterTarget,
@@ -66,6 +69,11 @@ export function applyParameter(
   }
 
   if (stageIndex >= Lib.stageCount(query)) {
+    return query;
+  }
+
+  // Prototype of #54699: "Compare to" is applied by the backend; it is not a filter
+  if (isPeriodComparisonParameter(type)) {
     return query;
   }
 

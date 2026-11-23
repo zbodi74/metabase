@@ -10,6 +10,8 @@ import * as Lib from "metabase-lib";
 import type { FieldFilterUiParameter } from "metabase-lib/v1/parameters/types";
 import { getParameterType } from "metabase-lib/v1/parameters/utils/parameter-type";
 import { getIsMultiSelect } from "metabase-lib/v1/parameters/utils/parameter-values";
+
+import { isPeriodComparisonChoice } from "./period-comparison";
 import type {
   Parameter,
   ParameterType,
@@ -56,6 +58,11 @@ export function parseParameterValue(value: any, parameter: Parameter) {
   if (type === "temporal-unit") {
     const availableUnits = Lib.availableTemporalUnits();
     return availableUnits.some((unit) => unit === value) ? value : null;
+  }
+  // Prototype of #54699
+  if (type === "period-comparison") {
+    const choice = Array.isArray(value) ? value[0] : value;
+    return isPeriodComparisonChoice(choice) ? choice : null;
   }
 
   const coercedValue =
@@ -143,6 +150,7 @@ function normalizeParameterValueForWidget(
     value != null &&
     fieldType !== "date" &&
     fieldType !== "temporal-unit" &&
+    fieldType !== "period-comparison" && // Prototype of #54699
     !Array.isArray(value)
   ) {
     return [value];

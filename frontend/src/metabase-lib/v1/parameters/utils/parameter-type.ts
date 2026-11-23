@@ -43,7 +43,19 @@ export function isStringParameter(parameter: Parameter) {
 }
 
 export function isFilterParameter(parameter: Parameter) {
-  return !isTemporalUnitParameter(parameter);
+  return (
+    !isTemporalUnitParameter(parameter) &&
+    !isPeriodComparisonParameter(parameter)
+  );
+}
+
+// Prototype of #54699: a "Compare to" parameter picks the earlier periods of a query's
+// `period-comparisons`; like a temporal-unit parameter it is not a filter.
+export function isPeriodComparisonParameter(
+  parameter: Parameter | ParameterType,
+) {
+  const type = getParameterType(parameter);
+  return type === "period-comparison";
 }
 
 export function isTemporalUnitParameter(parameter: Parameter | ParameterType) {

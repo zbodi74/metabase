@@ -15,6 +15,7 @@ import { hasRemappedParameterValues } from "metabase-lib/v1/parameters/utils/par
 import {
   isBooleanParameter,
   isDateParameter,
+  isPeriodComparisonParameter,
   isStringParameter,
   isTemporalUnitParameter,
 } from "metabase-lib/v1/parameters/utils/parameter-type";
@@ -64,7 +65,8 @@ function FormattedParameterValue({
       ((isFieldFilterUiParameter(parameter) && hasFields(parameter)) ||
         hasRemappedParameterValues(parameter, getFields(parameter))) &&
       !isDateParameter(parameter) &&
-      !isTemporalUnitParameter(parameter)
+      !isTemporalUnitParameter(parameter) &&
+      !isPeriodComparisonParameter(parameter) // Prototype of #54699
     ) {
       return (
         <ParameterFieldWidgetValue
