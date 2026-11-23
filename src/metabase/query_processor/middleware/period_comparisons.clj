@@ -22,21 +22,23 @@
   The columns the query was expected to return before the expansion are stashed under [[::original-metadata]];
   `metabase.query-processor.middleware.annotate/expected-cols` merges them back by name, so results keep the display
   names, types and sources of the unexpanded query."
-  (:refer-clojure :exclude [empty? mapv some])
+  (:refer-clojure :exclude [empty? every? mapv some])
   (:require
+   [java-time.api :as t]
    [medley.core :as m]
    [metabase.lib.core :as lib]
+   [metabase.lib.date-time :as lib.date-time]
    [metabase.lib.metadata.result-metadata :as lib.metadata.result-metadata]
    [metabase.lib.options :as lib.options]
    [metabase.lib.period-comparison :as lib.period-comparison]
    [metabase.lib.schema :as lib.schema]
    [metabase.lib.util :as lib.util]
+   [metabase.util :as u]
    [metabase.util.log :as log]
    [metabase.util.malli :as mu]
-   [metabase.util.performance :refer [empty? mapv some]])
+   [metabase.util.performance :refer [empty? every? mapv some]])
   (:import
-   (java.time LocalDate)
-   (java.time.format DateTimeParseException)))
+   (java.time LocalDate LocalDateTime)))
 
 (set! *warn-on-reflection* true)
 
@@ -60,64 +62,175 @@
 
 ;;; ---------------------------------------------- shifting filters -----------------------------------------------
 
-;;; Step 5 handles one shape only, an inclusive range of dates on the anchor column: `[:between f "2019-01-01"
-;;; "2019-12-31"]`. Every other filter on the anchor column disables the comparison (step 6 replaces this section).
+;;; The copy of the stage that computes an earlier period has the stage's filters, with the range filters on the anchor
+;;; column moved back by the period:
+;;;
+;;; * filters that don't mention the anchor column are kept;
+;;; * attribute filters on it ("exclude Mondays", "is not empty") are kept: they hold for both periods;
+;;; * relative ranges ("previous 12 months", "this year", "today") become half-open ranges on the raw column whose
+;;;   bounds stay relative, `[:+ [:relative-datetime ...] [:interval ...]]`, so the preprocessed query (the cache key)
+;;;   doesn't change from day to day;
+;;; * absolute ranges get literals shifted here, with java.time, which clamps to the end of the month. SQLite's date
+;;;   arithmetic overflows instead (2019-01-31 + 1 month = 2019-03-03), so absolute bounds are never shifted in SQL;
+;;; * anything else on the anchor column can't be shifted, and disables the comparison.
 
-(defn- parse-date ^LocalDate [x]
-  (when (string? x)
-    (try
-      (LocalDate/parse x)
-      (catch DateTimeParseException _
-        nil))))
+(def ^:private attribute-units
+  "Temporal units that extract a part of a date. A filter on such a part selects the same kind of rows in any period."
+  #{:minute-of-hour :hour-of-day :day-of-week :day-of-month :day-of-year :week-of-year :month-of-year
+    :quarter-of-year :year-of-era})
 
-(defn- shift-date
-  "`date` moved back by `period` at `grain`. java.time clamps to the end of the month, which SQLite's date arithmetic
-  does not, so absolute bounds are always shifted here and never in SQL."
-  ^LocalDate [^LocalDate date grain {:keys [n unit]}]
+(defn- anchor-ref?
+  "Whether `x` is a `:field` ref to the column of the `anchor` breakout, with any temporal unit."
+  [anchor x]
+  (let [[_field anchor-opts anchor-id-or-name] anchor]
+    (and (vector? x)
+         (= (first x) :field)
+         (= (nth x 2 nil) anchor-id-or-name)
+         (= (:join-alias (second x)) (:join-alias anchor-opts)))))
+
+(defn- anchor-refs [anchor filter-clause]
+  (filter #(anchor-ref? anchor %) (tree-seq coll? seq filter-clause)))
+
+(defn- attribute-filter?
+  "Whether `filter-clause`, which mentions the anchor column, only looks at parts of the date or at its presence."
+  [anchor filter-clause]
+  (or (contains? #{:is-null :not-null} (first filter-clause))
+      (every? #(contains? attribute-units (:temporal-unit (second %)))
+              (anchor-refs anchor filter-clause))))
+
+(defn- shift-temporal
+  "java.time `temporal` (a `LocalDate` or `LocalDateTime`) moved back by `period` at `grain`."
+  [temporal grain {:keys [n unit]}]
   (case (if (= unit :year) :year grain)
-    :month   (.minusMonths date n)
-    :quarter (.minusMonths date (* 3 n))
-    :year    (.minusYears date n)))
+    :month   (t/minus temporal (t/months n))
+    :quarter (t/minus temporal (t/months (* 3 n)))
+    :year    (t/minus temporal (t/years n))))
+
+(defn- parse-literal
+  "`x` as a `LocalDate` or `LocalDateTime` if it is a date or datetime string without an offset."
+  [x]
+  (when (string? x)
+    (or (u/ignore-exceptions (LocalDate/parse x))
+        (u/ignore-exceptions (LocalDateTime/parse x)))))
+
+(defn- format-literal [temporal]
+  (if (instance? LocalDate temporal)
+    (str temporal)
+    (t/format :iso-local-date-time temporal)))
+
+(defn- shift-start
+  "Shift a literal that starts a range, or stands for a single day or moment."
+  [literal grain period]
+  (format-literal (shift-temporal (parse-literal literal) grain period)))
 
 (defn- shift-inclusive-end
-  "An inclusive end date is shifted as the exclusive end it stands for: 2020-02-29 a year back is 2019-02-28, and
-  2019-06-30 a quarter back is 2019-03-31."
-  ^LocalDate [^LocalDate date grain period]
-  (-> date (.plusDays 1) (shift-date grain period) (.minusDays 1)))
+  "Shift a literal that is the last day of a range. It is shifted as the exclusive end it stands for: 2020-02-29 a year
+  back is 2019-02-28, and 2019-06-30 a quarter back is 2019-03-31. Datetimes are shifted as they are."
+  [literal grain period]
+  (let [temporal (parse-literal literal)]
+    (format-literal
+     (if (instance? LocalDate temporal)
+       (-> temporal (t/plus (t/days 1)) (shift-temporal grain period) (t/minus (t/days 1)))
+       (shift-temporal temporal grain period)))))
 
-(defn- references-anchor?
-  "Whether `filter-clause` refers to the column of the `anchor` breakout, with any temporal unit."
-  [anchor filter-clause]
-  (let [[_field anchor-opts anchor-id-or-name] anchor]
-    (boolean
-     (some (fn [x]
-             (and (vector? x)
-                  (= (first x) :field)
-                  (= (nth x 2 nil) anchor-id-or-name)
-                  (= (:join-alias (second x)) (:join-alias anchor-opts))))
-           (tree-seq coll? seq filter-clause)))))
+(defn- shift-absolute
+  "Shift a comparison of the anchor column with date or datetime literals."
+  [grain period [tag opts field & literals]]
+  (let [unit (:temporal-unit (second field) :default)]
+    (when (and (every? parse-literal literals)
+               ;; a literal compared with a month or year bucket would need the bucket's own rules
+               (contains? #{:default :day} unit))
+      (case [tag (count literals)]
+        [:between 2] [[:between opts field
+                       (shift-start (first literals) grain period)
+                       (shift-inclusive-end (second literals) grain period)]]
+        ([:= 1]
+         [:< 1]
+         [:>= 1])    [[tag opts field (shift-start (first literals) grain period)]]
+        ;; the open side stays open
+        ([:> 1]
+         [:<= 1])    [[tag opts field (shift-inclusive-end (first literals) grain period)]]
+        nil))))
 
-(defn- shift-filter
-  "`filter-clause` for the earlier `period`, or `::unsupported` if it is on the anchor column in a shape that can't be
+(defn- relative-bound
+  "If `x` is a relative moment, `[:relative-datetime {} n unit]` optionally inside a `[:+ ... interval]`, return
+  `{:amount n, :unit unit, :intervals [...]}`."
+  [x]
+  (when (vector? x)
+    (case (first x)
+      :relative-datetime (let [[_tag _opts amount unit] x]
+                           (when (and (integer? amount) unit)
+                             {:amount amount, :unit unit, :intervals []}))
+      :+                 (let [[_tag _opts base & intervals] x]
+                           (when (every? #(and (vector? %) (= (first %) :interval)) intervals)
+                             (some-> (relative-bound base)
+                                     (assoc :intervals (vec intervals)))))
+      nil)))
+
+(defn- shifted-relative-bound
+  "The start of the unit `delta` units after relative `bound`, moved back by `period`."
+  [{:keys [amount unit intervals]} delta grain {:keys [n], period-unit :unit}]
+  (into [:+ {} [:relative-datetime {} (+ amount delta) unit]]
+        (conj intervals [:interval {} (- n) (if (= period-unit :year) :year grain)])))
+
+(defn- shift-relative
+  "Shift a comparison of the anchor column with relative moments. The result is a half-open range on the raw column,
+  the way `optimize-temporal-filters` would write the unshifted filter."
+  [grain period [tag _opts field & bounds]]
+  (let [field-unit (:temporal-unit (second field) :default)
+        bounds     (map relative-bound bounds)
+        raw-field  (lib.options/update-options field assoc :temporal-unit :default)
+        from       (fn [bound delta] [:>= {} raw-field (shifted-relative-bound bound delta grain period)])
+        before     (fn [bound delta] [:< {} raw-field (shifted-relative-bound bound delta grain period)])]
+    (when (and (every? some? bounds)
+               ;; the column is bucketed to the unit of the bounds (what `:time-interval` desugars to), or it is the raw
+               ;; column compared with a bound that already has an interval (what `:relative-time-interval` desugars to)
+               (every? #(or (= (:unit %) field-unit)
+                            (and (= field-unit :default) (seq (:intervals %))))
+                       bounds))
+      (case [tag (count bounds)]
+        [:between 2] [(from (first bounds) 0) (before (second bounds) 1)]
+        [:= 1]       [(from (first bounds) 0) (before (first bounds) 1)]
+        [:>= 1]      [(from (first bounds) 0)]
+        [:> 1]       [(from (first bounds) 1)]
+        [:< 1]       [(before (first bounds) 0)]
+        [:<= 1]      [(before (first bounds) 1)]
+        nil))))
+
+(defn- flatten-and
+  "`filter-clause` as a sequence of clauses, with (nested) `:and`s split into their parts."
+  [filter-clause]
+  (if (= (first filter-clause) :and)
+    (mapcat flatten-and (drop 2 filter-clause))
+    [filter-clause]))
+
+(defn- shift-range-filter
+  "Shift a filter that puts the anchor column in a range. Returns a sequence of clauses, or nil if it can't be
   shifted."
-  [anchor grain period filter-clause]
-  (if-not (references-anchor? anchor filter-clause)
-    filter-clause
-    (let [[tag opts field start end] filter-clause
-          start-date                 (parse-date start)
-          end-date                   (parse-date end)]
-      (if (and (= tag :between) (= (count filter-clause) 5) (= (first field) :field) start-date end-date)
-        [:between opts field
-         (str (shift-date start-date grain period))
-         (str (shift-inclusive-end end-date grain period))]
-        ::unsupported))))
+  [time-config anchor grain period filter-clause]
+  ;; `:during` and custom expressions on the column are not supported
+  (when-not (= (first filter-clause) :during)
+    (let [shift-leaf (fn [[_tag _opts field & args :as leaf]]
+                       (when (and (anchor-ref? anchor field)
+                                  (seq args)
+                                  (not-any? #(seq (anchor-refs anchor %)) args))
+                         (or (shift-absolute grain period leaf)
+                             (shift-relative grain period leaf))))
+          shifted    (map shift-leaf (flatten-and (lib/desugar-filter-clause time-config filter-clause)))]
+      (when (every? some? shifted)
+        (apply concat shifted)))))
 
 (defn- shift-filters
   "The stage's `filters` for the earlier `period`, or nil if one of them can't be shifted."
-  [anchor grain period filters]
-  (let [shifted (mapv #(shift-filter anchor grain period %) filters)]
-    (when-not (some #{::unsupported} shifted)
-      shifted)))
+  [time-config anchor grain period filters]
+  (let [shifted (for [filter-clause (mapcat flatten-and filters)]
+                  (cond
+                    (empty? (anchor-refs anchor filter-clause)) [filter-clause]
+                    (attribute-filter? anchor filter-clause)    [filter-clause]
+                    :else                                       (shift-range-filter time-config anchor grain period
+                                                                                    filter-clause)))]
+    (when (every? some? shifted)
+      (into [] cat shifted))))
 
 ;;; ------------------------------------------------- problems ----------------------------------------------------
 
@@ -131,7 +244,7 @@
             grain   (lib.period-comparison/effective-grain query stage-number comparison)
             filters (:filters (lib.util/query-stage query stage-number))]
         (cond-> []
-          (some #(nil? (shift-filters anchor grain % filters)) (:offsets comparison))
+          (some #(nil? (shift-filters (lib.date-time/config query) anchor grain % filters)) (:offsets comparison))
           (conj {:reason  :unsupported-filter
                  :message "A filter on the comparison's date column can't be shifted to the earlier period yet."}))))))
 
@@ -150,10 +263,10 @@
   "The join that computes `comparison`'s earlier `period`. `stages` are the query's stages up to and including the
   summarizing one, already without the clause, sort and limit. `anchor-ref` refers to the anchor column from the
   stage after it."
-  [stages anchor anchor-ref grain comparison period]
+  [time-config stages anchor anchor-ref grain comparison period]
   (let [alias (join-alias comparison period)
         copy  (-> (peek stages)
-                  (m/update-existing :filters #(shift-filters anchor grain period %))
+                  (m/update-existing :filters #(shift-filters time-config anchor grain period %))
                   (update :aggregation conj [:count {:name "__n"}]))]
     {:lib/type   :mbql/join
      :alias      alias
@@ -273,7 +386,7 @@
                            :let       [anchor (lib.period-comparison/anchor-breakout query stage-number comparison)
                                        grain  (lib.period-comparison/effective-grain query stage-number comparison)]
                            period     (sort-by :n (:offsets comparison))]
-                       (earlier-join stages anchor (breakout-ref anchor) grain comparison period))
+                       (earlier-join (lib.date-time/config query) stages anchor (breakout-ref anchor) grain comparison period))
         expressions  (for [aggregation aggregations
                            comparison  comparisons
                            :when       (some #(= (lib.options/uuid %) (:aggregation-uuid aggregation))

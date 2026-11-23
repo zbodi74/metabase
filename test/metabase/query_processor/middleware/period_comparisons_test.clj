@@ -10,6 +10,7 @@
    [metabase.query-processor :as qp]
    [metabase.query-processor.compile :as qp.compile]
    [metabase.query-processor.middleware.period-comparisons :as period-comparisons]
+   [metabase.query-processor.parameters.dates :as params.dates]
    [metabase.query-processor.period-comparison-oracle :as oracle]
    [metabase.query-processor.preprocess :as qp.preprocess]
    [metabase.test :as mt]
@@ -201,7 +202,7 @@
 (deftest ^:parallel expansion-golden-test
   (mt/test-drivers #{:sqlite :postgres}
     (mt/dataset test-data
-      (doseq [case-key [:c1 :c4]]
+      (doseq [case-key (keys oracle/cases)]
         (testing (str case-key " " (get-in oracle/cases [case-key :doc]))
           (let [expanded (period-comparisons/expand (oracle/unexpanded-query case-key))]
             (testing "the expansion is the query built by hand in step 0"
@@ -222,25 +223,33 @@
   (mt/test-drivers #{:sqlite :postgres}
     (mt/dataset test-data
       (mt/with-report-timezone-id! "UTC"
-        ;; absolute date ranges only: relative filters (c2, c6) and attribute filters (c5) need step 6
-        (doseq [case-key [:c1 :c3 :c4 :c7]]
+        (doseq [case-key (keys oracle/cases)]
           (testing (str case-key " " (get-in oracle/cases [case-key :doc]))
             (is (= (get @oracle/expected-rows case-key)
-                   (vec (oracle/middleware-rows case-key))))))))))
+                   (oracle/do-with-case-clock case-key #(vec (oracle/middleware-rows case-key)))))))))))
 
 (deftest unsupported-filter-disables-the-comparison-test
   (mt/test-drivers #{:sqlite :postgres}
     (mt/dataset test-data
-      (testing "until step 6, any other filter on the anchor column gives empty comparison columns, not wrong ones"
-        (doseq [case-key [:c2 :c5 :c6a]]
-          (testing case-key
-            (let [rows (oracle/do-with-case-clock case-key #(vec (oracle/middleware-rows case-key)))]
-              (is (= (map (juxt :bucket :sum :count) (get @oracle/expected-rows case-key))
-                     (map (juxt :bucket :sum :count) rows)))
-              (is (every? (fn [row]
-                            (every? nil? (mapcat (juxt :sum-earlier :sum-change :sum-pct :count-earlier :count-change :count-pct)
-                                                 (:periods row))))
-                          rows)))))))))
+      (testing "a filter on the anchor column that can't be shifted gives empty comparison columns, not wrong ones"
+        (let [created-at (fn [unit] [:field {:temporal-unit unit} (mt/id :orders :created_at)])]
+          (doseq [[message filter-clause]
+                  {"custom expression on the column" [:= {} [:get-year {} (created-at :default)] 2019]
+                   ":or of ranges"                   [:or {}
+                                                      [:between {} (created-at :day) "2019-01-01" "2019-03-31"]
+                                                      [:between {} (created-at :day) "2019-07-01" "2019-09-30"]]
+                   "literal against a month bucket"  [:= {} (created-at :month) "2019-03-01"]}]
+            (testing message
+              (let [query (-> (oracle/unexpanded-query :c1)
+                              (assoc-in [:stages 0 :filters] [filter-clause])
+                              (->> (lib/query (mt/metadata-provider))))
+                    rows  (oracle/rows->oracle-shape 1 (mt/rows (qp/process-query query)))]
+                (is (seq rows))
+                (is (every? (fn [row]
+                              (every? nil? (mapcat (juxt :sum-earlier :sum-change :sum-pct :count-earlier
+                                                         :count-change :count-pct)
+                                                   (:periods row))))
+                            rows))))))))))
 
 (deftest two-comparisons-test
   (mt/test-drivers #{:sqlite :postgres}
@@ -302,3 +311,136 @@
                         (get-in p [:periods 0 :count-earlier])])
                      (for [[_ sum sum-previous sum-pct cnt count-previous] rows]
                        [(round sum) (round sum-previous) (round sum-pct) cnt count-previous]))))))))))
+
+;;; ----------------------------------------------- shifting filters ----------------------------------------------
+
+(def ^:private created-at-id (meta/id :orders :created-at))
+
+(defn- shifted
+  "The filter a dashboard date parameter with `value` puts on ORDERS.CREATED_AT, shifted for `period` at `grain`."
+  [value grain period]
+  (let [field  [:field {:lib/uuid (str (random-uuid))} created-at-id]
+        anchor [:field {:lib/uuid (str (random-uuid)), :temporal-unit grain} created-at-id]]
+    (#'period-comparisons/shift-filters {:start-of-week :sunday} anchor grain period
+                                        [(params.dates/date-string->filter value field)])))
+
+(defn- with-uuids
+  "Add a `:lib/uuid` to every clause of hand-written MBQL 5."
+  [x]
+  (cond
+    (and (vector? x) (keyword? (first x)) (map? (second x)))
+    (into [(first x) (assoc (second x) :lib/uuid (str (random-uuid)))] (map with-uuids) (drop 2 x))
+
+    (vector? x)
+    (mapv with-uuids x)
+
+    :else
+    x))
+
+(def ^:private year-1 {:name "e1", :n 1, :unit :year})
+(def ^:private year-2 {:name "e2", :n 2, :unit :year})
+(def ^:private period-1 {:name "e1", :n 1, :unit :period})
+
+(defn- relative
+  "Expected half-open relative range: from the start of `unit` number `from` to the start of number `to`, each moved
+  by `intervals`."
+  [unit from to & intervals]
+  (let [bound (fn [n] (into [:+ {} [:relative-datetime {} n unit]] intervals))]
+    [[:>= {} [:field {:temporal-unit :default} created-at-id] (bound from)]
+     [:< {} [:field {:temporal-unit :default} created-at-id] (bound to)]]))
+
+(deftest ^:parallel shift-relative-filters-test
+  (doseq [[period interval] {year-1   [:interval {} -1 :year]
+                             year-2   [:interval {} -2 :year]
+                             period-1 [:interval {} -1 :month]}]
+    (testing (pr-str period)
+      (are [value unit from to] (=? (relative unit from to interval)
+                                    (shifted value :month period))
+        "past12months"  :month   -12 0
+        "past12months~" :month   -12 1
+        "next3months"   :month   1   4
+        "lastmonth"     :month   -1  0
+        "thismonth"     :month   0   1
+        "thisquarter"   :quarter 0   1
+        "thisyear"      :year    0   1
+        "past7days"     :day     -7  0
+        "today"         :day     0   1
+        "yesterday"     :day     -1  0)
+      (testing "'starting from': the interval is added to the one the filter already has"
+        (is (=? (relative :month -3 0 [:interval {} -1 :year] interval)
+                (shifted "past3months-from-1years" :month period))))))
+  (testing "at quarter grain a period is a quarter"
+    (is (=? (relative :month -12 1 [:interval {} -1 :quarter])
+            (shifted "past12months~" :quarter period-1)))
+    (is (=? (relative :month -12 1 [:interval {} -1 :year])
+            (shifted "past12months~" :quarter year-1)))))
+
+(deftest ^:parallel shift-absolute-filters-test
+  (testing "ranges of days: the inclusive end is shifted as the exclusive end it stands for"
+    (are [value one-year two-years one-month]
+         (= [one-year two-years one-month]
+            (for [period [year-1 year-2 period-1]]
+              (let [[[tag _opts _field & literals] & more] (shifted value :month period)]
+                (assert (= tag :between))
+                (assert (empty? more))
+                (vec literals))))
+      "2019-01-01~2019-12-31" ["2018-01-01" "2018-12-31"] ["2017-01-01" "2017-12-31"] ["2018-12-01" "2019-11-30"]
+      "2019-03"               ["2018-03-01" "2018-03-31"] ["2017-03-01" "2017-03-31"] ["2019-02-01" "2019-02-28"]
+      "Q2-2019"               ["2018-04-01" "2018-06-30"] ["2017-04-01" "2017-06-30"] ["2019-03-01" "2019-05-31"]
+      ;; leap day
+      "2020-02-01~2020-02-29" ["2019-02-01" "2019-02-28"] ["2018-02-01" "2018-02-28"] ["2020-01-01" "2020-01-31"]
+      ;; datetimes are shifted as they are
+      "2019-01-01T10:00~2019-06-01T12:30"
+      ["2018-01-01T10:00:00" "2018-06-01T12:30:00"]
+      ["2017-01-01T10:00:00" "2017-06-01T12:30:00"]
+      ["2018-12-01T10:00:00" "2019-05-01T12:30:00"]))
+  (testing "a quarter back at quarter grain"
+    (is (=? [[:between {} [:field {:temporal-unit :day} created-at-id] "2019-01-01" "2019-03-31"]]
+            (shifted "Q2-2019" :quarter period-1))))
+  (testing "single day, before and after: the clause keeps its shape and the open side stays open"
+    (are [value tag one-year two-years one-month]
+         (=? [[[tag {} [:field {:temporal-unit :day} created-at-id] one-year]]
+              [[tag {} [:field {:temporal-unit :day} created-at-id] two-years]]
+              [[tag {} [:field {:temporal-unit :day} created-at-id] one-month]]]
+             (for [period [year-1 year-2 period-1]]
+               (shifted value :month period)))
+      "2019-03-15"  :=  "2018-03-15" "2017-03-15" "2019-02-15"
+      "~2019-06-01" :<  "2018-06-01" "2017-06-01" "2019-05-01"
+      "2019-06-01~" :>  "2018-06-01" "2017-06-01" "2019-05-01"
+      ;; after 2020-02-29 = from 2020-03-01
+      "2020-02-29~" :>  "2019-02-28" "2018-02-28" "2020-01-31")))
+
+(deftest ^:parallel keep-attribute-and-other-filters-test
+  (testing "attribute filters on the anchor column are the same for every period"
+    (doseq [value  ["exclude-days-Sat" "exclude-months-Mar" "exclude-hours-0" "exclude-quarters-1"]
+            period [year-1 year-2 period-1]]
+      (testing value
+        (is (=? [[:!= {} [:field {:temporal-unit keyword?} created-at-id] int?]]
+                (shifted value :month period))))))
+  (let [anchor     [:field {:temporal-unit :month} created-at-id]
+        created-at (fn [unit] [:field {:temporal-unit unit} created-at-id])
+        shift      (fn [filters]
+                     (#'period-comparisons/shift-filters {:start-of-week :sunday} anchor :month year-1
+                                                         (with-uuids filters)))
+        other      [:> {} [:field {} (meta/id :orders :total)] 100]]
+    (testing "filters on other columns are kept; :and is split"
+      (is (=? [other
+               [:between {} (created-at :day) "2018-01-01" "2018-12-31"]
+               [:!= {} (created-at :month-of-year) 3]
+               [:not-null {} (created-at :default)]]
+              (shift [other
+                      [:and {}
+                       [:between {} (created-at :day) "2019-01-01" "2019-12-31"]
+                       [:and {} [:!= {} (created-at :month-of-year) 3] [:not-null {} (created-at :default)]]]]))))
+    (testing "the same column through a join is another column"
+      (let [joined [:between {} [:field {:join-alias "O2", :temporal-unit :day} created-at-id] "2019-01-01" "2019-12-31"]]
+        (is (=? [joined] (shift [joined])))))
+    (testing "what can't be shifted"
+      (are [filter-clause] (nil? (shift [other filter-clause]))
+        [:= {} [:get-month {} (created-at :default)] 3]
+        [:or {} [:< {} (created-at :day) "2019-01-01"] [:> {} (created-at :day) "2019-06-01"]]
+        [:not {} [:between {} (created-at :day) "2019-01-01" "2019-12-31"]]
+        [:= {} (created-at :month) "2019-03-01"]
+        [:during {} (created-at :default) "2019-03-01" :month]
+        [:< {} (created-at :default) [:field {} (meta/id :orders :id)]]
+        [:between {} (created-at :day) "2019-01-01" [:relative-datetime {} 0 :day]]))))

@@ -173,7 +173,10 @@
          :grain :month, :window ["2019-05-01" "2019-06-01"], :periods [{:n 1 :unit :year}]
          :pinned-now "2019-06-15T12:00:00Z"}
    :c7 {:doc "month, 1 year ago, absolute 2020-02-01~2020-02-29 (leap day end; JVM-shifted bound)"
-        :grain :month, :window ["2020-02-01" "2020-03-01"], :periods [{:n 1 :unit :year}]}})
+        :grain :month, :window ["2020-02-01" "2020-03-01"], :periods [{:n 1 :unit :year}]}
+   :c8 {:doc "month, 1 year ago, past3months-from-1years ('starting from') pinned to 2019-11-15"
+        :grain :month, :window ["2018-08-01" "2018-11-01"], :periods [{:n 1 :unit :year}]
+        :pinned-now "2019-11-15T12:00:00Z"}})
 
 (def expected-rows
   "Case -> expected rows in the [[oracle-rows]] shape, saved from the oracle in step 0 (report timezone UTC). The
@@ -329,7 +332,14 @@
                          [(relative :month -1 0 -1 :year)])
    :c7 #(expanded-query :month [{:n 1 :unit :year}]
                         (absolute "2020-02-01" "2020-02-29")
-                        [(absolute "2019-02-01" "2019-02-28")])})
+                        [(absolute "2019-02-01" "2019-02-28")])
+   :c8 #(expanded-query :month [{:n 1 :unit :year}]
+                        [[:relative-time-interval {} (created-at-ref :default) -3 :month -1 :year]]
+                        [(let [bound (fn [n]
+                                       [:+ {} [:relative-datetime {} n :month]
+                                        [:interval {} -1 :year] [:interval {} -1 :year]])]
+                           [[:>= {} (created-at-ref :default) (bound -3)]
+                            [:< {} (created-at-ref :default) (bound 0)]])])})
 
 (defn rows->oracle-shape
   "Rows of a query returning bucket, sum, count and all three outputs for `n-periods` earlier periods, in lib's column

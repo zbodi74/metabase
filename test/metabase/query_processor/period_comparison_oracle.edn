@@ -592,4 +592,35 @@
      :sum-pct 0.007,
      :count-earlier 533,
      :count-change 10,
-     :count-pct 0.0188}]}]}
+     :count-pct 0.0188}]}],
+ :c8
+ [{:bucket "2018-08-01",
+   :sum 44361.5,
+   :count 501,
+   :periods
+   [{:sum-earlier 18976.99,
+     :sum-change 25384.51,
+     :sum-pct 1.3376,
+     :count-earlier 333,
+     :count-change 168,
+     :count-pct 0.5045}]}
+  {:bucket "2018-09-01",
+   :sum 43988.38,
+   :count 498,
+   :periods
+   [{:sum-earlier 19139.15,
+     :sum-change 24849.23,
+     :sum-pct 1.2983,
+     :count-earlier 346,
+     :count-change 152,
+     :count-pct 0.4393}]}
+  {:bucket "2018-10-01",
+   :sum 47728.54,
+   :count 533,
+   :periods
+   [{:sum-earlier 20555.44,
+     :sum-change 27173.1,
+     :sum-pct 1.3219,
+     :count-earlier 354,
+     :count-change 179,
+     :count-pct 0.5056}]}]}
