@@ -331,13 +331,12 @@
                         (absolute "2020-02-01" "2020-02-29")
                         [(absolute "2019-02-01" "2019-02-28")])})
 
-(defn expanded-rows
-  "Run the hand-built expanded query for `case-key` on the current driver; rows in the [[oracle-rows]] shape."
-  [case-key]
-  (let [n-periods (count (get-in cases [case-key :periods]))
-        query     (lib/query (mt/metadata-provider) ((expanded-queries case-key)))
-        num       (fn [x] (when (some? x) (double x)))]
-    (for [row (mt/rows (qp/process-query query))
+(defn rows->oracle-shape
+  "Rows of a query returning bucket, sum, count and all three outputs for `n-periods` earlier periods, in lib's column
+  order, as maps in the [[oracle-rows]] shape."
+  [n-periods rows]
+  (let [num (fn [x] (when (some? x) (double x)))]
+    (for [row  rows
           :let [[bucket s & more] row
                 sum-outs          (partition 3 (take (* 3 n-periods) more))
                 [c & more]        (drop (* 3 n-periods) more)
@@ -349,7 +348,36 @@
                         {:sum-earlier   (round (num se))
                          :sum-change    (round (num sc))
                          :sum-pct       (round (num sp))
-                         :count-earlier (long ce)
-                         :count-change  (long cc)
+                         :count-earlier (some-> ce long)
+                         :count-change  (some-> cc long)
                          :count-pct     (round (num cp))})
                       sum-outs count-outs)})))
+
+(defn expanded-rows
+  "Run the hand-built expanded query for `case-key` on the current driver; rows in the [[oracle-rows]] shape."
+  [case-key]
+  (rows->oracle-shape
+   (count (get-in cases [case-key :periods]))
+   (mt/rows (qp/process-query (lib/query (mt/metadata-provider) ((expanded-queries case-key)))))))
+
+(defn unexpanded-query
+  "The query for `case-key` the way it would be stored: the current stage of the hand-built expansion plus a
+  `:period-comparisons` clause named cmp1, with periods named e1, e2, ... and all three outputs."
+  [case-key]
+  (let [expanded (lib/query (mt/metadata-provider) ((expanded-queries case-key)))
+        query    (update expanded :stages subvec 0 1)]
+    (assoc-in query [:stages 0 :period-comparisons]
+              [{:lib/type :mbql/period-comparison
+                :lib/uuid (str (random-uuid))
+                :name     "cmp1"
+                :anchor   (get-in query [:stages 0 :breakout 0 1 :lib/uuid])
+                :offsets  (vec (map-indexed (fn [i period] (assoc period :name (str "e" (inc i))))
+                                            (get-in cases [case-key :periods])))
+                :outputs  [:earlier-value :change :percent-change]}])))
+
+(defn middleware-rows
+  "Run [[unexpanded-query]] for `case-key` through the query processor; rows in the [[oracle-rows]] shape."
+  [case-key]
+  (rows->oracle-shape
+   (count (get-in cases [case-key :periods]))
+   (mt/rows (qp/process-query (unexpanded-query case-key)))))
