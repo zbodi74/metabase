@@ -1,0 +1,595 @@
+;; Expected rows for the period-comparison prototype cases (see period_comparison_oracle.clj).
+;; Generated in step 0 from the SQL oracle on test-data ORDERS, report timezone UTC; SQLite and Postgres agree.
+{:c1
+ [{:bucket "2019-01-01",
+   :sum 51634.1,
+   :count 584,
+   :periods
+   [{:sum-earlier 38569.59,
+     :sum-change 13064.51,
+     :sum-pct 0.3387,
+     :count-earlier 457,
+     :count-change 127,
+     :count-pct 0.2779}]}
+  {:bucket "2019-02-01",
+   :sum 47075.6,
+   :count 533,
+   :periods
+   [{:sum-earlier 34367.56,
+     :sum-change 12708.04,
+     :sum-pct 0.3698,
+     :count-earlier 404,
+     :count-change 129,
+     :count-pct 0.3193}]}
+  {:bucket "2019-03-01",
+   :sum 51346.97,
+   :count 573,
+   :periods
+   [{:sum-earlier 38183.96,
+     :sum-change 13163.01,
+     :sum-pct 0.3447,
+     :count-earlier 445,
+     :count-change 128,
+     :count-pct 0.2876}]}
+  {:bucket "2019-04-01",
+   :sum 47554.92,
+   :count 533,
+   :periods
+   [{:sum-earlier 37080.79,
+     :sum-change 10474.13,
+     :sum-pct 0.2825,
+     :count-earlier 439,
+     :count-change 94,
+     :count-pct 0.2141}]}
+  {:bucket "2019-05-01",
+   :sum 47723.85,
+   :count 561,
+   :periods
+   [{:sum-earlier 45506.77,
+     :sum-change 2217.08,
+     :sum-pct 0.0487,
+     :count-earlier 520,
+     :count-change 41,
+     :count-pct 0.0788}]}
+  {:bucket "2019-06-01",
+   :sum 46482.22,
+   :count 521,
+   :periods
+   [{:sum-earlier 41301.65,
+     :sum-change 5180.57,
+     :sum-pct 0.1254,
+     :count-earlier 455,
+     :count-change 66,
+     :count-pct 0.1451}]}
+  {:bucket "2019-07-01",
+   :sum 47993.68,
+   :count 556,
+   :periods
+   [{:sum-earlier 44280.81,
+     :sum-change 3712.87,
+     :sum-pct 0.0838,
+     :count-earlier 523,
+     :count-change 33,
+     :count-pct 0.0631}]}
+  {:bucket "2019-08-01",
+   :sum 50597.01,
+   :count 566,
+   :periods
+   [{:sum-earlier 44361.5,
+     :sum-change 6235.51,
+     :sum-pct 0.1406,
+     :count-earlier 501,
+     :count-change 65,
+     :count-pct 0.1297}]}
+  {:bucket "2019-09-01",
+   :sum 44712.48,
+   :count 519,
+   :periods
+   [{:sum-earlier 43988.38,
+     :sum-change 724.1,
+     :sum-pct 0.0165,
+     :count-earlier 498,
+     :count-change 21,
+     :count-pct 0.0422}]}
+  {:bucket "2019-10-01",
+   :sum 46273.34,
+   :count 540,
+   :periods
+   [{:sum-earlier 47728.54,
+     :sum-change -1455.2,
+     :sum-pct -0.0305,
+     :count-earlier 533,
+     :count-change 7,
+     :count-pct 0.0131}]}
+  {:bucket "2019-11-01",
+   :sum 47410.27,
+   :count 542,
+   :periods
+   [{:sum-earlier 46431.86,
+     :sum-change 978.41,
+     :sum-pct 0.0211,
+     :count-earlier 520,
+     :count-change 22,
+     :count-pct 0.0423}]}
+  {:bucket "2019-12-01",
+   :sum 48260.52,
+   :count 550,
+   :periods
+   [{:sum-earlier 48242.06,
+     :sum-change 18.46,
+     :sum-pct 4.0E-4,
+     :count-earlier 539,
+     :count-change 11,
+     :count-pct 0.0204}]}],
+ :c2
+ [{:bucket "2018-11-01",
+   :sum 46431.86,
+   :count 520,
+   :periods
+   [{:sum-earlier 47728.54,
+     :sum-change -1296.68,
+     :sum-pct -0.0272,
+     :count-earlier 533,
+     :count-change -13,
+     :count-pct -0.0244}]}
+  {:bucket "2018-12-01",
+   :sum 48242.06,
+   :count 539,
+   :periods
+   [{:sum-earlier 46431.86,
+     :sum-change 1810.2,
+     :sum-pct 0.039,
+     :count-earlier 520,
+     :count-change 19,
+     :count-pct 0.0365}]}
+  {:bucket "2019-01-01",
+   :sum 51634.1,
+   :count 584,
+   :periods
+   [{:sum-earlier 48242.06,
+     :sum-change 3392.04,
+     :sum-pct 0.0703,
+     :count-earlier 539,
+     :count-change 45,
+     :count-pct 0.0835}]}
+  {:bucket "2019-02-01",
+   :sum 47075.6,
+   :count 533,
+   :periods
+   [{:sum-earlier 51634.1,
+     :sum-change -4558.5,
+     :sum-pct -0.0883,
+     :count-earlier 584,
+     :count-change -51,
+     :count-pct -0.0873}]}
+  {:bucket "2019-03-01",
+   :sum 51346.97,
+   :count 573,
+   :periods
+   [{:sum-earlier 47075.6,
+     :sum-change 4271.37,
+     :sum-pct 0.0907,
+     :count-earlier 533,
+     :count-change 40,
+     :count-pct 0.075}]}
+  {:bucket "2019-04-01",
+   :sum 47554.92,
+   :count 533,
+   :periods
+   [{:sum-earlier 51346.97,
+     :sum-change -3792.05,
+     :sum-pct -0.0739,
+     :count-earlier 573,
+     :count-change -40,
+     :count-pct -0.0698}]}
+  {:bucket "2019-05-01",
+   :sum 47723.85,
+   :count 561,
+   :periods
+   [{:sum-earlier 47554.92,
+     :sum-change 168.93,
+     :sum-pct 0.0036,
+     :count-earlier 533,
+     :count-change 28,
+     :count-pct 0.0525}]}
+  {:bucket "2019-06-01",
+   :sum 46482.22,
+   :count 521,
+   :periods
+   [{:sum-earlier 47723.85,
+     :sum-change -1241.63,
+     :sum-pct -0.026,
+     :count-earlier 561,
+     :count-change -40,
+     :count-pct -0.0713}]}
+  {:bucket "2019-07-01",
+   :sum 47993.68,
+   :count 556,
+   :periods
+   [{:sum-earlier 46482.22,
+     :sum-change 1511.46,
+     :sum-pct 0.0325,
+     :count-earlier 521,
+     :count-change 35,
+     :count-pct 0.0672}]}
+  {:bucket "2019-08-01",
+   :sum 50597.01,
+   :count 566,
+   :periods
+   [{:sum-earlier 47993.68,
+     :sum-change 2603.33,
+     :sum-pct 0.0542,
+     :count-earlier 556,
+     :count-change 10,
+     :count-pct 0.018}]}
+  {:bucket "2019-09-01",
+   :sum 44712.48,
+   :count 519,
+   :periods
+   [{:sum-earlier 50597.01,
+     :sum-change -5884.53,
+     :sum-pct -0.1163,
+     :count-earlier 566,
+     :count-change -47,
+     :count-pct -0.083}]}
+  {:bucket "2019-10-01",
+   :sum 46273.34,
+   :count 540,
+   :periods
+   [{:sum-earlier 44712.48,
+     :sum-change 1560.86,
+     :sum-pct 0.0349,
+     :count-earlier 519,
+     :count-change 21,
+     :count-pct 0.0405}]}
+  {:bucket "2019-11-01",
+   :sum 47410.27,
+   :count 542,
+   :periods
+   [{:sum-earlier 46273.34,
+     :sum-change 1136.93,
+     :sum-pct 0.0246,
+     :count-earlier 540,
+     :count-change 2,
+     :count-pct 0.0037}]}],
+ :c3
+ [{:bucket "2019-01-01",
+   :sum 150056.67,
+   :count 1690,
+   :periods
+   [{:sum-earlier 111121.11,
+     :sum-change 38935.56,
+     :sum-pct 0.3504,
+     :count-earlier 1306,
+     :count-change 384,
+     :count-pct 0.294}]}
+  {:bucket "2019-04-01",
+   :sum 141760.99,
+   :count 1615,
+   :periods
+   [{:sum-earlier 123889.21,
+     :sum-change 17871.78,
+     :sum-pct 0.1443,
+     :count-earlier 1414,
+     :count-change 201,
+     :count-pct 0.1421}]}
+  {:bucket "2019-07-01",
+   :sum 143303.17,
+   :count 1641,
+   :periods
+   [{:sum-earlier 132630.69,
+     :sum-change 10672.48,
+     :sum-pct 0.0805,
+     :count-earlier 1522,
+     :count-change 119,
+     :count-pct 0.0782}]}
+  {:bucket "2019-10-01",
+   :sum 141944.13,
+   :count 1632,
+   :periods
+   [{:sum-earlier 142402.46,
+     :sum-change -458.33,
+     :sum-pct -0.0032,
+     :count-earlier 1592,
+     :count-change 40,
+     :count-pct 0.0251}]}],
+ :c4
+ [{:bucket "2017-01-01",
+   :sum 205256.4,
+   :count 3610,
+   :periods
+   [{:sum-earlier 42156.94,
+     :sum-change 163099.46,
+     :sum-pct 3.8689,
+     :count-earlier 744,
+     :count-change 2866,
+     :count-pct 3.8522}
+    {:sum-earlier nil, :sum-change nil, :sum-pct nil, :count-earlier 0, :count-change 3610, :count-pct nil}
+    {:sum-earlier nil, :sum-change nil, :sum-pct nil, :count-earlier 0, :count-change 3610, :count-pct nil}]}
+  {:bucket "2018-01-01",
+   :sum 510043.47,
+   :count 5834,
+   :periods
+   [{:sum-earlier 205256.4,
+     :sum-change 304787.07,
+     :sum-pct 1.4849,
+     :count-earlier 3610,
+     :count-change 2224,
+     :count-pct 0.6161}
+    {:sum-earlier 42156.94,
+     :sum-change 467886.53,
+     :sum-pct 11.0987,
+     :count-earlier 744,
+     :count-change 5090,
+     :count-pct 6.8414}
+    {:sum-earlier nil, :sum-change nil, :sum-pct nil, :count-earlier 0, :count-change 5834, :count-pct nil}]}
+  {:bucket "2019-01-01",
+   :sum 577064.96,
+   :count 6578,
+   :periods
+   [{:sum-earlier 510043.47,
+     :sum-change 67021.49,
+     :sum-pct 0.1314,
+     :count-earlier 5834,
+     :count-change 744,
+     :count-pct 0.1275}
+    {:sum-earlier 205256.4,
+     :sum-change 371808.56,
+     :sum-pct 1.8114,
+     :count-earlier 3610,
+     :count-change 2968,
+     :count-pct 0.8222}
+    {:sum-earlier 42156.94,
+     :sum-change 534908.02,
+     :sum-pct 12.6885,
+     :count-earlier 744,
+     :count-change 5834,
+     :count-pct 7.8414}]}],
+ :c5
+ [{:bucket "2017-01-01",
+   :sum 11094.77,
+   :count 205,
+   :periods
+   [{:sum-earlier 9068.45,
+     :sum-change 2026.32,
+     :sum-pct 0.2234,
+     :count-earlier 165,
+     :count-change 40,
+     :count-pct 0.2424}]}
+  {:bucket "2017-02-01",
+   :sum 11243.66,
+   :count 206,
+   :periods
+   [{:sum-earlier 11094.77,
+     :sum-change 148.89,
+     :sum-pct 0.0134,
+     :count-earlier 205,
+     :count-change 1,
+     :count-pct 0.0049}]}
+  {:bucket "2017-04-01",
+   :sum 13013.83,
+   :count 238,
+   :periods [{:sum-earlier nil, :sum-change nil, :sum-pct nil, :count-earlier 0, :count-change 238, :count-pct nil}]}
+  {:bucket "2017-05-01",
+   :sum 15720.56,
+   :count 271,
+   :periods
+   [{:sum-earlier 13013.83,
+     :sum-change 2706.73,
+     :sum-pct 0.208,
+     :count-earlier 238,
+     :count-change 33,
+     :count-pct 0.1387}]}
+  {:bucket "2017-06-01",
+   :sum 15517.81,
+   :count 264,
+   :periods
+   [{:sum-earlier 15720.56,
+     :sum-change -202.75,
+     :sum-pct -0.0129,
+     :count-earlier 271,
+     :count-change -7,
+     :count-pct -0.0258}]}
+  {:bucket "2017-07-01",
+   :sum 18570.56,
+   :count 325,
+   :periods
+   [{:sum-earlier 15517.81,
+     :sum-change 3052.75,
+     :sum-pct 0.1967,
+     :count-earlier 264,
+     :count-change 61,
+     :count-pct 0.2311}]}
+  {:bucket "2017-08-01",
+   :sum 18976.99,
+   :count 333,
+   :periods
+   [{:sum-earlier 18570.56,
+     :sum-change 406.43,
+     :sum-pct 0.0219,
+     :count-earlier 325,
+     :count-change 8,
+     :count-pct 0.0246}]}
+  {:bucket "2017-09-01",
+   :sum 19139.15,
+   :count 346,
+   :periods
+   [{:sum-earlier 18976.99,
+     :sum-change 162.16,
+     :sum-pct 0.0085,
+     :count-earlier 333,
+     :count-change 13,
+     :count-pct 0.039}]}
+  {:bucket "2017-10-01",
+   :sum 20555.44,
+   :count 354,
+   :periods
+   [{:sum-earlier 19139.15,
+     :sum-change 1416.29,
+     :sum-pct 0.074,
+     :count-earlier 346,
+     :count-change 8,
+     :count-pct 0.0231}]}
+  {:bucket "2017-11-01",
+   :sum 22577.56,
+   :count 394,
+   :periods
+   [{:sum-earlier 20555.44,
+     :sum-change 2022.12,
+     :sum-pct 0.0984,
+     :count-earlier 354,
+     :count-change 40,
+     :count-pct 0.113}]}
+  {:bucket "2017-12-01",
+   :sum 24730.39,
+   :count 418,
+   :periods
+   [{:sum-earlier 22577.56,
+     :sum-change 2152.83,
+     :sum-pct 0.0954,
+     :count-earlier 394,
+     :count-change 24,
+     :count-pct 0.0609}]}],
+ :c6a
+ [{:bucket "2019-01-01",
+   :sum 51634.1,
+   :count 584,
+   :periods
+   [{:sum-earlier 38569.59,
+     :sum-change 13064.51,
+     :sum-pct 0.3387,
+     :count-earlier 457,
+     :count-change 127,
+     :count-pct 0.2779}]}
+  {:bucket "2019-02-01",
+   :sum 47075.6,
+   :count 533,
+   :periods
+   [{:sum-earlier 34367.56,
+     :sum-change 12708.04,
+     :sum-pct 0.3698,
+     :count-earlier 404,
+     :count-change 129,
+     :count-pct 0.3193}]}
+  {:bucket "2019-03-01",
+   :sum 51346.97,
+   :count 573,
+   :periods
+   [{:sum-earlier 38183.96,
+     :sum-change 13163.01,
+     :sum-pct 0.3447,
+     :count-earlier 445,
+     :count-change 128,
+     :count-pct 0.2876}]}
+  {:bucket "2019-04-01",
+   :sum 47554.92,
+   :count 533,
+   :periods
+   [{:sum-earlier 37080.79,
+     :sum-change 10474.13,
+     :sum-pct 0.2825,
+     :count-earlier 439,
+     :count-change 94,
+     :count-pct 0.2141}]}
+  {:bucket "2019-05-01",
+   :sum 47723.85,
+   :count 561,
+   :periods
+   [{:sum-earlier 45506.77,
+     :sum-change 2217.08,
+     :sum-pct 0.0487,
+     :count-earlier 520,
+     :count-change 41,
+     :count-pct 0.0788}]}
+  {:bucket "2019-06-01",
+   :sum 46482.22,
+   :count 521,
+   :periods
+   [{:sum-earlier 41301.65,
+     :sum-change 5180.57,
+     :sum-pct 0.1254,
+     :count-earlier 455,
+     :count-change 66,
+     :count-pct 0.1451}]}
+  {:bucket "2019-07-01",
+   :sum 47993.68,
+   :count 556,
+   :periods
+   [{:sum-earlier 44280.81,
+     :sum-change 3712.87,
+     :sum-pct 0.0838,
+     :count-earlier 523,
+     :count-change 33,
+     :count-pct 0.0631}]}
+  {:bucket "2019-08-01",
+   :sum 50597.01,
+   :count 566,
+   :periods
+   [{:sum-earlier 44361.5,
+     :sum-change 6235.51,
+     :sum-pct 0.1406,
+     :count-earlier 501,
+     :count-change 65,
+     :count-pct 0.1297}]}
+  {:bucket "2019-09-01",
+   :sum 44712.48,
+   :count 519,
+   :periods
+   [{:sum-earlier 43988.38,
+     :sum-change 724.1,
+     :sum-pct 0.0165,
+     :count-earlier 498,
+     :count-change 21,
+     :count-pct 0.0422}]}
+  {:bucket "2019-10-01",
+   :sum 46273.34,
+   :count 540,
+   :periods
+   [{:sum-earlier 47728.54,
+     :sum-change -1455.2,
+     :sum-pct -0.0305,
+     :count-earlier 533,
+     :count-change 7,
+     :count-pct 0.0131}]}
+  {:bucket "2019-11-01",
+   :sum 47410.27,
+   :count 542,
+   :periods
+   [{:sum-earlier 46431.86,
+     :sum-change 978.41,
+     :sum-pct 0.0211,
+     :count-earlier 520,
+     :count-change 22,
+     :count-pct 0.0423}]}
+  {:bucket "2019-12-01",
+   :sum 48260.52,
+   :count 550,
+   :periods
+   [{:sum-earlier 48242.06,
+     :sum-change 18.46,
+     :sum-pct 4.0E-4,
+     :count-earlier 539,
+     :count-change 11,
+     :count-pct 0.0204}]}],
+ :c6b
+ [{:bucket "2019-05-01",
+   :sum 47723.85,
+   :count 561,
+   :periods
+   [{:sum-earlier 45506.77,
+     :sum-change 2217.08,
+     :sum-pct 0.0487,
+     :count-earlier 520,
+     :count-change 41,
+     :count-pct 0.0788}]}],
+ :c7
+ [{:bucket "2020-02-01",
+   :sum 47403.79,
+   :count 543,
+   :periods
+   [{:sum-earlier 47075.6,
+     :sum-change 328.19,
+     :sum-pct 0.007,
+     :count-earlier 533,
+     :count-change 10,
+     :count-pct 0.0188}]}]}
