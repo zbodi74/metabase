@@ -4,9 +4,11 @@
   the dashboard flow and the SQLite-specific checks."
   (:require
    [clojure.test :refer :all]
+   [java-time.api :as t]
    [metabase.lib.core :as lib]
    [metabase.lib.metadata :as lib.metadata]
    [metabase.lib.options :as lib.options]
+   [metabase.lib.period-comparison :as lib.period-comparison]
    [metabase.lib.util :as lib.util]
    [metabase.query-processor :as qp]
    [metabase.query-processor.period-comparison-oracle :as oracle]
@@ -104,12 +106,12 @@
                                                           :periods one-year-ago}))
                         :labels (labels "previous year")}
                        (run "2019-01-01~2019-12-31" "year"))))
-              (testing "time grouping week: not supported, so the comparison columns are there, empty"
+              (testing "time grouping week: weeks 52 weeks back, so weekdays line up"
                 (let [{:keys [rows labels]} (run "2019-01-01~2019-12-31" "week")]
                   (is (= ["Sum of Total (same week last year)"] (take 1 labels)))
                   (is (< 50 (count rows)))
                   (is (every? (fn [{[period] :periods}]
-                                (every? nil? (vals period)))
+                                (every? some? (vals period)))
                               rows)))))))))))
 
 ;;; ------------------------------------ relative day bounds at the end of a month --------------------------------
@@ -195,3 +197,37 @@
                          (mt/rows (qp/process-query
                                    (comparison-query :events :created_at :total one-year-ago
                                                      :filters [#(lib/time-interval % :current :year)])))))))))))))
+
+;;; ------------------------------------------------ week and day grain -------------------------------------------
+
+(deftest week-and-day-grain-test
+  (mt/test-drivers #{:h2 :sqlite :postgres}
+    (mt/dataset test-data
+      (testing "each earlier value is the plain query's value for the shifted bucket"
+        (doseq [[grain offsets shift] [[:week [{:n 1 :unit :period}] #(t/minus % (t/weeks 1))]
+                                       ;; a year back at week grain is 52 weeks, so weekdays line up
+                                       [:week [{:n 1 :unit :year}]   #(t/minus % (t/weeks 52))]
+                                       [:day  [{:n 1 :unit :period}] #(t/minus % (t/days 1))]
+                                       ;; a year back at day grain is the same date; 29 Feb has no counterpart
+                                       [:day  [{:n 1 :unit :year}]   #(let [d (t/minus % (t/years 1))]
+                                                                        (when (= (t/month-day d) (t/month-day %))
+                                                                          d))]]]
+          (testing [grain offsets]
+            (let [mp     (mt/metadata-provider)
+                  plain  (-> (lib/query mp (lib.metadata/table mp (mt/id :orders)))
+                             (lib/aggregate (lib/sum (lib.metadata/field mp (mt/id :orders :total))))
+                             (lib/breakout (lib/with-temporal-bucket
+                                             (lib.metadata/field mp (mt/id :orders :created_at)) grain)))
+                  query  (lib.period-comparison/add-period-comparison
+                          plain -1 {:anchor (first (lib/breakouts plain)), :offsets offsets, :outputs [:earlier-value]})
+                  ->date #(t/local-date (subs (str %) 0 10))
+                  oracle (into {} (map (fn [[d v]] [(->date d) v])) (mt/rows (qp/process-query plain)))
+                  rows   (mt/rows (qp/process-query query))]
+              (is (= (count oracle) (count rows)))
+              (is (every? (fn [[d _ earlier]]
+                            (let [expected (some-> (shift (->date d)) oracle)]
+                              (if (and expected earlier)
+                                (< (abs (- (double expected) (double earlier))) 0.01)
+                                (= expected earlier))))
+                          rows))
+              (is (< 0.5 (/ (count (filter #(some? (nth % 2)) rows)) (count rows)))))))))))

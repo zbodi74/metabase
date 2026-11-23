@@ -44,21 +44,64 @@
 
 ;;; --------------------------------------------------- keys ------------------------------------------------------
 
+(def ^:private day-number-epoch
+  "Day numbers count days from here. Only differences matter."
+  "2000-01-01")
+
+(defn- period-shift
+  "How far back an earlier `period` is at `grain`, as `[amount unit]`. A year back at week grain is 52 weeks, so weeks
+  line up by weekday (the design's default at week grain); everywhere else it is a calendar year."
+  [grain {:keys [n unit]}]
+  (case [unit grain]
+    [:year :week] [(* 52 n) :week]
+    ([:year :day]
+     [:year :month]
+     [:year :quarter]
+     [:year :year]) [n :year]
+    [n grain]))
+
+(defn- key-kind
+  "Which integer label buckets of `grain` are matched on for an earlier `period`:
+
+  * `:calendar`   year * 12 + month (quarter, year likewise): month, quarter and year grain;
+  * `:day-number` days since [[day-number-epoch]]: week grain, and period shifts at day grain;
+  * `:ymd`        year * 10000 + month * 100 + day: a year back at day grain, so dates line up (29 Feb has no match)."
+  [grain {:keys [unit]}]
+  (cond
+    (#{:month :quarter :year} grain) :calendar
+    (= grain :week)                  :day-number
+    (= unit :year)                   :ymd
+    :else                            :day-number))
+
 (defn- label-key
-  "Integer calendar label of temporal expression `x` at `grain`, plus `offset` (in units of the grain). Only equality
-  matters, so the labels are not zero-based."
-  [grain x offset]
-  (case grain
-    :month   [:+ {} [:* {} [:get-year {} x] 12] [:get-month {} x] offset]
-    :quarter [:+ {} [:* {} [:get-year {} x] 4] [:get-quarter {} x] offset]
-    :year    [:+ {} [:get-year {} x] offset]))
+  "Integer label of temporal expression `x` (the anchor, bucketed to `grain`) for matching an earlier `period`, plus
+  `offset`. Only equality matters, so the labels are not zero-based."
+  [grain period x offset]
+  (case (key-kind grain period)
+    :calendar   (case grain
+                  :month   [:+ {} [:* {} [:get-year {} x] 12] [:get-month {} x] offset]
+                  :quarter [:+ {} [:* {} [:get-year {} x] 4] [:get-quarter {} x] offset]
+                  :year    [:+ {} [:get-year {} x] offset])
+    :day-number [:+ {} [:datetime-diff {} day-number-epoch x :day] offset]
+    :ymd        [:+ {}
+                 [:* {} [:get-year {} x] 10000]
+                 [:* {} [:get-month {} x] 100]
+                 [:get-day {} x]
+                 offset]))
 
 (defn- key-offset
-  "Offset of an earlier `period` in units of `grain`."
-  [grain {:keys [n unit]}]
-  (case unit
-    :period n
-    :year   (* n (case grain :month 12, :quarter 4, :year 1))))
+  "What an earlier `period`'s label adds to bring it to the label of the current bucket it is compared with."
+  [grain period]
+  (let [[amount unit] (period-shift grain period)]
+    (case (key-kind grain period)
+      :calendar   (* amount (case [grain unit]
+                              [:month :month]     1
+                              [:month :year]      12
+                              [:quarter :quarter] 1
+                              [:quarter :year]    4
+                              [:year :year]       1))
+      :day-number (* amount (case unit :day 1, :week 7))
+      :ymd        (* amount 10000))))
 
 ;;; ---------------------------------------------- shifting filters -----------------------------------------------
 
@@ -100,11 +143,14 @@
 
 (defn- shift-temporal
   "java.time `temporal` (a `LocalDate` or `LocalDateTime`) moved back by `period` at `grain`."
-  [temporal grain {:keys [n unit]}]
-  (case (if (= unit :year) :year grain)
-    :month   (t/minus temporal (t/months n))
-    :quarter (t/minus temporal (t/months (* 3 n)))
-    :year    (t/minus temporal (t/years n))))
+  [temporal grain period]
+  (let [[amount unit] (period-shift grain period)]
+    (t/minus temporal (case unit
+                        :day     (t/days amount)
+                        :week    (t/weeks amount)
+                        :month   (t/months amount)
+                        :quarter (t/months (* 3 amount))
+                        :year    (t/years amount)))))
 
 (defn- parse-literal
   "`x` as a `LocalDate` or `LocalDateTime` if it is a date or datetime string without an offset."
@@ -169,9 +215,10 @@
 
 (defn- shifted-relative-bound
   "The start of the unit `delta` units after relative `bound`, moved back by `period`."
-  [{:keys [amount unit intervals]} delta grain {:keys [n], period-unit :unit}]
-  (into [:+ {} [:relative-datetime {} (+ amount delta) unit]]
-        (conj intervals [:interval {} (- n) (if (= period-unit :year) :year grain)])))
+  [{:keys [amount unit intervals]} delta grain period]
+  (let [[shift shift-unit] (period-shift grain period)]
+    (into [:+ {} [:relative-datetime {} (+ amount delta) unit]]
+          (conj intervals [:interval {} (- shift) shift-unit]))))
 
 (defn- shift-relative
   "Shift a comparison of the anchor column with relative moments. The result is a half-open range on the raw column,
@@ -275,10 +322,10 @@
      :stages     (-> (lib.util/fresh-uuids-preserving-aggregation-refs (conj (pop stages) copy))
                      (conj {:lib/type    :mbql.stage/mbql
                             :expressions [(lib.options/update-options
-                                           (label-key grain anchor-ref (key-offset grain period))
+                                           (label-key grain period anchor-ref (key-offset grain period))
                                            assoc :lib/expression-name "__key")]}))
      :conditions [[:= {}
-                   (label-key grain anchor-ref 0)
+                   (label-key grain period anchor-ref 0)
                    [:field {:join-alias alias, :base-type :type/Integer} "__key"]]]}))
 
 ;;; ----------------------------------------------- expressions ---------------------------------------------------

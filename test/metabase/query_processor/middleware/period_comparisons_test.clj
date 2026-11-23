@@ -44,8 +44,8 @@
   (let [query    (-> (lib/query meta/metadata-provider (meta/table-metadata :orders))
                      (lib/aggregate (lib/sum (meta/field-metadata :orders :total)))
                      (lib/aggregate (lib/count))
-                     ;; week grain is not supported, so the comparison is disabled: its columns are NULL
-                     (lib/breakout (lib/with-temporal-bucket (meta/field-metadata :orders :created-at) :week))
+                     ; hour grain is not supported, so the comparison is disabled: its columns are NULL
+                     (lib/breakout (lib/with-temporal-bucket (meta/field-metadata :orders :created-at) :hour))
                      (lib/order-by (meta/field-metadata :orders :created-at) :desc)
                      (lib/limit 5)
                      (with-comparison one-year-ago))
@@ -55,12 +55,12 @@
     (is (=? {:stages [{:source-table (meta/id :orders)
                        :aggregation  [[:sum {} [:field {} (meta/id :orders :total)]]
                                       [:count {}]]
-                       :breakout     [[:field {:temporal-unit :week} (meta/id :orders :created-at)]]}
+                       :breakout     [[:field {:temporal-unit :hour} (meta/id :orders :created-at)]]}
                       {:expressions [(null "sum__cmp1_e1" [:field {} "sum"])
                                      (null "sum__cmp1_e1_pct" 0.0)
                                      (null "count__cmp1_e1" [:field {} "count"])
                                      (null "count__cmp1_e1_pct" 0.0)]
-                       :fields      [[:field {:inherited-temporal-unit :week} "CREATED_AT"]
+                       :fields      [[:field {:inherited-temporal-unit :hour} "CREATED_AT"]
                                      [:field {} "sum"]
                                      [:expression {} "sum__cmp1_e1"]
                                      [:expression {} "sum__cmp1_e1_pct"]
@@ -72,7 +72,7 @@
              ::period-comparisons/original-metadata
              [{:name "CREATED_AT"}
               {:name "sum"}
-              {:name "sum__cmp1_e1", :display_name "Sum of Total (same week last year)"}
+              {:name "sum__cmp1_e1", :display_name "Sum of Total (same hour last year)"}
               {:name "sum__cmp1_e1_pct", :semantic_type :type/Percentage}
               {:name "count"}
               {:name "count__cmp1_e1"}
@@ -134,7 +134,7 @@
 (deftest ^:parallel null-columns-test
   (mt/test-drivers #{:sqlite :postgres}
     (mt/dataset test-data
-      (let [plain   (orders-query :week)
+      (let [plain   (orders-query :hour)
             query   (with-comparison plain one-year-ago)
             results (qp/process-query query)]
         (testing "the comparison columns are there, empty; the other columns are those of the query without the clause"
@@ -146,15 +146,15 @@
         (testing "metadata"
           (is (=? [{:name "sum", :display_name "Sum of Total", :source :aggregation, :field_ref [:aggregation 0]}
                    {:name          "sum__cmp1_e1"
-                    :display_name  "Sum of Total (same week last year)"
+                    :display_name  "Sum of Total (same hour last year)"
                     :base_type     :type/Float
                     :source        :aggregation}
                    {:name          "sum__cmp1_e1_pct"
-                    :display_name  "Sum of Total % change vs same week last year"
+                    :display_name  "Sum of Total % change vs same hour last year"
                     :base_type     :type/Float
                     :semantic_type :type/Percentage}
                    {:name "count", :field_ref [:aggregation 1]}
-                   {:name "count__cmp1_e1", :display_name "Count (same week last year)", :base_type :type/Integer}
+                   {:name "count__cmp1_e1", :display_name "Count (same hour last year)", :base_type :type/Integer}
                    {:name "count__cmp1_e1_pct", :base_type :type/Float, :semantic_type :type/Percentage}]
                   (rest (mt/cols results))))
           (testing "the breakout column is the same as without the clause"
@@ -166,7 +166,7 @@
     (mt/dataset test-data
       (testing "switching the anchor to another grain, as a dashboard's time grouping parameter does"
         (let [query (with-comparison (orders-query :month) one-year-ago)]
-          (doseq [unit [:quarter :year :week :day]
+          (doseq [unit [:quarter :year :week :day :hour]
                   :let [query'  (lib.util/update-query-stage
                                  query -1 update-in [:breakout 0] lib/with-temporal-bucket unit)
                         results (qp/process-query query')]]
@@ -178,10 +178,17 @@
                       "count__cmp1_e1_pct"]
                      (map (comp u/lower-case-en :name) (mt/cols results))))
               (is (pos? (count (mt/rows results))))
-              (if (#{:quarter :year} unit)
+              (case unit
+                (:quarter :year :week)
                 (testing "supported grain: every bucket of 2019 has a 2018 counterpart"
                   (is (every? (fn [[_ _ e pct _ e2 pct2]] (every? some? [e pct e2 pct2]))
                               (mt/rows results))))
+
+                :day
+                (testing "day grain: most days of 2019 have orders on the same date of 2018"
+                  (is (< 0.5 (/ (count (filter (fn [[_ _ e]] (some? e)) (mt/rows results)))
+                                (count (mt/rows results))))))
+
                 (testing "unsupported grain: the columns are there, empty"
                   (is (every? (fn [[_ _ e pct _ e2 pct2]] (every? nil? [e pct e2 pct2]))
                               (mt/rows results))))))))))))

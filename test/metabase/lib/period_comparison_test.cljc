@@ -147,8 +147,8 @@
         (lib.period-comparison/period-comparisons query)))
 
 (deftest ^:parallel problems-test
-  (testing "no problems at month, quarter and year grain"
-    (doseq [unit [:month :quarter :year]]
+  (testing "no problems at day, week, month, quarter and year grain"
+    (doseq [unit [:day :week :month :quarter :year]]
       (is (= [[]] (problem-reasons (query-with unit (years 1 2 3)))))))
   (testing "anchor missing"
     (let [query (query-with :month (years 1) :anchor (str (random-uuid)))]
@@ -161,7 +161,7 @@
                     (take 3)
                     (mapv :display-name)))))))
   (testing "unsupported grain"
-    (doseq [unit [:week :day :hour :month-of-year]]
+    (doseq [unit [:minute :hour :month-of-year]]
       (let [query (query-with unit (years 1))]
         (is (= [[:unsupported-grain]] (problem-reasons query)))
         (is (= 6 (count (lib.period-comparison/period-comparison-columns (lib/returned-columns query))))))))

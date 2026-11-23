@@ -27,7 +27,7 @@
 
 (def supported-grains
   "Anchor temporal units the prototype can compare at."
-  #{:month :quarter :year})
+  #{:day :week :month :quarter :year})
 
 (def max-comparisons
   "Most `:period-comparisons` entries a stage may have."
@@ -194,7 +194,7 @@
 
       (and anchor (not (contains? supported-grains unit)))
       (conj {:reason  :unsupported-grain
-             :message (i18n/tru "Comparisons are only supported when grouping by month, quarter or year.")})
+             :message (i18n/tru "Comparisons are only supported when grouping by day, week, month, quarter or year.")})
 
       (> (count comparisons) max-comparisons)
       (conj {:reason  :too-many-comparisons
