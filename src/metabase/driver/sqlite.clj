@@ -475,7 +475,14 @@
                                    :month   [1 "months"]
                                    :quarter [3 "months"]
                                    :year    [1 "years"])]
-    (->datetime hsql-form (h2x/literal (format "%+d %s" (* amount multiplier) sqlite-unit)))))
+    ;; SQLite resolves a date that doesn't exist by overflowing into the next month: 2019-01-31 plus one month is
+    ;; 2019-03-03. The `floor` modifier (SQLite 3.46+) makes it the last day of the month instead, 2019-02-28, like
+    ;; other databases. Only month and year steps can land on a day that doesn't exist.
+    (if (contains? #{:month :quarter :year} unit)
+      (->datetime hsql-form
+                  (h2x/literal (format "%+d %s" (* amount multiplier) sqlite-unit))
+                  (h2x/literal "floor"))
+      (->datetime hsql-form (h2x/literal (format "%+d %s" (* amount multiplier) sqlite-unit))))))
 
 (defmethod sql.qp/unix-timestamp->honeysql [:sqlite :seconds]
   [_driver _precision expr]

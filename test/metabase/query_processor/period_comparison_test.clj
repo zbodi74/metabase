@@ -4,7 +4,6 @@
   the dashboard flow and the SQLite-specific checks."
   (:require
    [clojure.test :refer :all]
-   [metabase.driver :as driver]
    [metabase.lib.core :as lib]
    [metabase.lib.metadata :as lib.metadata]
    [metabase.lib.options :as lib.options]
@@ -141,13 +140,10 @@
             (testing "a year back: 2018-03-24 .. 2018-03-30 on both drivers"
               (is (= (window-totals "2018-03-24" "2018-03-31")
                      (earlier one-year-ago))))
-            (testing "a month back: the end bound is 2019-03-31 minus 1 month"
-              ;; KNOWN DIFFERENCE (plan risk R13), recorded here and not fixed. Postgres clamps 2019-02-31 to
-              ;; 2019-02-28, so the earlier window is 02-24 .. 02-27. SQLite overflows it to 2019-03-03, so the
-              ;; window is 02-24 .. 03-02, of which the February part, 02-24 .. 02-28, is matched to March.
-              (is (= (case driver/*driver*
-                       :postgres (window-totals "2019-02-24" "2019-02-28")
-                       :sqlite   (window-totals "2019-02-24" "2019-03-01"))
+            (testing "a month back: the end bound, 2019-03-31 minus 1 month, is clamped to 2019-02-28 on both drivers"
+              ;; SQLite used to overflow it to 2019-03-03 (plan risk R13), which counted 2019-02-28 as well; the
+              ;; driver now adds months and years with the `floor` modifier.
+              (is (= (window-totals "2019-02-24" "2019-02-28")
                      (earlier [{:name "e1", :n 1, :unit :period}]))))))))))
 
 ;;; --------------------------------------- ISO text timestamps on SQLite -----------------------------------------
