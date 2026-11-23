@@ -342,4 +342,50 @@
     :month   [{:n 3 :unit :year} {:n 1 :unit :year}]                    "1 and 3 years ago"
     :month   [{:n 2 :unit :period} {:n 4 :unit :period}]                "2 and 4 months ago"
     :day     [{:n 1 :unit :year} {:n 1 :unit :period}]                  "previous day and same day last year"
-    :month   [{:n 1 :unit :period} {:n 1 :unit :year} {:n 2 :unit :year}] "previous month and each of the last 2 years"))
+    :month   [{:n 1 :unit :period} {:n 1 :unit :year} {:n 2 :unit :year}] "previous month and each of the last 2 years"
+    :month   [{:n 1 :unit :range}]                                      "previous period"
+    nil      [{:n 1 :unit :range} {:n 1 :unit :year}]                   "previous period and same period last year"
+    :week    [{:n 1 :unit :range} {:n 1 :unit :period} {:n 1 :unit :year}]
+    "previous period, previous week and same week last year")
+  (testing "with the length of the date filter's range"
+    (are [range-len expected] (= expected (lib.period-comparison/offsets-label :day [{:n 1 :unit :range}] range-len))
+      {:n 30 :unit :day}  "previous 30 days"
+      {:n 1 :unit :month} "previous month"
+      {:n 6 :unit :month} "previous 6 months")))
+
+(deftest ^:parallel range-comparison-test
+  (let [date      (meta/field-metadata :orders :created-at)
+        range-cmp [{:name "e1", :n 1, :unit :range}]]
+    (testing "the label names the date filter's range when it is relative"
+      (are [f expected] (= expected
+                           (mapv :display-name
+                                 (lib.period-comparison/period-comparison-columns
+                                  (lib/returned-columns
+                                   (-> (base-query :week)
+                                       (lib/filter (f date))
+                                       (as-> q (with-comparisons q (comparison q "cmp1" range-cmp
+                                                                                :outputs [:earlier-value]))))))))
+        #(lib/time-interval % -30 :day)       ["Sum of Total (previous 30 days)" "Count (previous 30 days)"]
+        #(lib/time-interval % :current :month) ["Sum of Total (previous month)" "Count (previous month)"]
+        #(lib/between % "2024-01-01" "2024-03-31") ["Sum of Total (previous period)" "Count (previous period)"]))
+    (testing "without a date grouping (a KPI)"
+      (let [query (-> (lib/query meta/metadata-provider (meta/table-metadata :orders))
+                      (lib/aggregate (lib/sum (meta/field-metadata :orders :total)))
+                      (lib/filter (lib/time-interval date -7 :day)))]
+        (is (lib.period-comparison/can-add-period-comparison? query -1))
+        (let [query (lib.period-comparison/add-period-comparison
+                     query -1 {:offsets [{:n 1 :unit :range} {:n 1 :unit :year}] :outputs [:percent-change]})
+              [cmp] (lib.period-comparison/period-comparisons query)]
+          (is (not (contains? cmp :anchor)))
+          (is (= [] (lib.period-comparison/problems query -1 cmp)))
+          (is (= "Previous 7 days and same period last year · % change"
+                 (lib.period-comparison/comparison-label query -1 cmp)))
+          (is (= ["Sum of Total" "Sum of Total % change vs previous 7 days"
+                  "Sum of Total % change vs same period last year"]
+                 (mapv :display-name (lib/returned-columns query)))))
+        (testing "a period of the grain needs a date grouping"
+          (let [query (lib.period-comparison/add-period-comparison
+                       query -1 {:offsets [{:n 1 :unit :period}] :outputs [:percent-change]})]
+            (is (= [:anchor-missing]
+                   (map :reason (lib.period-comparison/problems
+                                 query -1 (first (lib.period-comparison/period-comparisons query))))))))))))

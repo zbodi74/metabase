@@ -18,6 +18,7 @@
    [metabase.query-processor.error-type :as qp.error-type]
    [metabase.query-processor.parameters.dates :as params.dates]
    [metabase.query-processor.parameters.operators :as params.ops]
+   [metabase.util :as u]
    [metabase.util.i18n :refer [tru]]
    [metabase.util.log :as log]
    [metabase.util.malli :as mu]
@@ -160,6 +161,43 @@
                        :unit       new-unit})))
     (update-breakout-unit* stage target-column temporal-unit new-unit)))
 
+;;; Prototype of #54699: a "Compare to" dashboard filter sets the earlier periods of the stage's period comparisons. It
+;;; never adds or removes columns: the comparison's periods (its column slots) keep their names, the first ones get the
+;;; filter's periods in order, the rest keep theirs. "none" keeps the columns and leaves them empty.
+
+(def ^:private comparison-choices
+  {"previous-period"               [{:n 1, :unit :range}]
+   "same-period-last-year"         [{:n 1, :unit :year}]
+   "previous-period-and-last-year" [{:n 1, :unit :range} {:n 1, :unit :year}]})
+
+(defn- apply-comparison-choice [comparison choice]
+  (if (= choice "none")
+    (assoc comparison :disabled true)
+    (let [wanted (comparison-choices choice)]
+      (if-not wanted
+        (throw (ex-info (tru "Unknown comparison: {0}" choice) {:type qp.error-type/invalid-query, :is-curated true}))
+        (let [slots   (:offsets comparison)
+              chosen  (map merge slots wanted)
+              taken   (into #{} (map (juxt :n :unit)) chosen)
+              ;; slots beyond the choice keep their period, moved further back if it is now taken
+              rest-of (second
+                       (reduce (fn [[taken acc] slot]
+                                 (let [slot (first (remove #(taken ((juxt :n :unit) %))
+                                                           (map #(assoc slot :n %) (iterate inc (:n slot)))))]
+                                   [(conj taken ((juxt :n :unit) slot)) (conj acc slot)]))
+                               [taken []]
+                               (drop (count wanted) slots)))]
+          (-> comparison
+              (dissoc :disabled)
+              (assoc :offsets (into (vec chosen) rest-of))))))))
+
+(defn- update-period-comparisons [stage {:keys [value]}]
+  (let [choice (u/qualified-name (if (sequential? value) (first value) value))]
+    (cond-> stage
+      (seq (:period-comparisons stage))
+      (update :period-comparisons (fn [comparisons]
+                                    (into [] (map #(apply-comparison-choice % choice)) comparisons))))))
+
 (mu/defn expand :- ::lib.schema/stage.mbql
   "Expand parameters for MBQL queries in a query stage (replacing Dashboard or Card-supplied params with the appropriate
   values in the queries themselves)."
@@ -196,6 +234,9 @@
         (= (:type param) :temporal-unit)
         (let [stage' (update-breakout-unit query stage (assoc param :value param-value))]
           (recur stage' more-params))
+
+        (= (:type param) :period-comparison)
+        (recur (update-period-comparisons stage (assoc param :value param-value)) more-params)
 
         :else
         (let [filter-clause (or (build-filter-clause query stage-path (assoc param :value param-value))

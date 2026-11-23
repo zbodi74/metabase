@@ -2935,3 +2935,19 @@
   (lib.period-comparison/offsets-label
    (lib.core/raw-temporal-bucket anchor)
    (mapv (fn [^js o] {:n (.-n o), :unit (keyword (.-unit o))}) offsets)))
+
+(defn ^:export period-comparison-choice-label
+  "Label for earlier periods (`[{n, unit}]`) as a comparison on the stage based on breakout `anchor` (or none) would
+  name them, e.g. \"previous 30 days\" for the date filter's range when the stage is filtered to the last 30 days."
+  [a-query stage-number anchor offsets]
+  (let [q   (lib.period-comparison/add-period-comparison
+             (lib.util/update-query-stage a-query stage-number dissoc :period-comparisons)
+             stage-number
+             {:anchor  anchor
+              :offsets (mapv (fn [^js o] {:n (.-n o), :unit (keyword (.-unit o))}) offsets)
+              :outputs [:earlier-value]})
+        cmp (first (lib.period-comparison/period-comparisons q stage-number))]
+    (lib.period-comparison/offsets-label
+     (lib.period-comparison/effective-grain q stage-number cmp)
+     (:offsets cmp)
+     (lib.period-comparison/range-length q stage-number cmp))))

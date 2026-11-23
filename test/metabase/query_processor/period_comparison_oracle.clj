@@ -121,7 +121,7 @@
     (zero? prev)                    nil
     :else                           (double (/ (- cur prev) (Math/abs (double prev))))))
 
-(defn- round [x] (when x (/ (Math/round (* (double x) 10000.0)) 10000.0)))
+(defn round "Rounded to 4 decimals, nil stays nil." [x] (when x (/ (Math/round (* (double x) 10000.0)) 10000.0)))
 
 (defn oracle-rows
   "Run the oracle on the current driver (inside `mt/test-driver`/`mt/dataset test-data`). Returns maps:

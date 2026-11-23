@@ -10,9 +10,12 @@ import { ClauseStep } from "../ClauseStep";
 import { PeriodComparisonPicker } from "./PeriodComparisonPicker";
 
 export function hasPeriodComparisonRow(query: Lib.Query, stageIndex: number) {
+  // a date grouping to compare by, or a summary without groupings (a KPI),
+  // compared with its date filter's range
   return (
     Lib.periodComparisonAnchors(query, stageIndex).length > 0 ||
-    Lib.periodComparisons(query, stageIndex).length > 0
+    Lib.periodComparisons(query, stageIndex).length > 0 ||
+    Lib.canAddPeriodComparison(query, stageIndex)
   );
 }
 

@@ -78,6 +78,43 @@
       (filterv #(contains? uuids (lib.options/uuid %)) aggregations)
       (into [] (remove lib.schema.aggregation/window-aggregation-expression?) aggregations))))
 
+;;; ----------------------------------------------- range basis ---------------------------------------------------
+
+(defn- same-column?
+  "Whether `:field` refs `a` and `b` are to the same column, whatever their temporal units."
+  [a b]
+  (and (vector? a) (vector? b)
+       (= :field (first a) (first b))
+       (= (nth a 2 nil) (nth b 2 nil))
+       (= (:join-alias (second a)) (:join-alias (second b)))))
+
+(defn- relative-filter-length
+  "`{:column, :n, :unit}` for a relative date filter (\"Last 30 days\", \"This month\", \"Previous 3 months, starting
+  12 months ago\"), nil for any other filter."
+  [[tag _opts column value unit]]
+  (when (and (#{:time-interval :relative-time-interval} tag)
+             (vector? column)
+             (= :field (first column))
+             (keyword? unit)
+             (or (= value :current) (integer? value)))
+    {:column column
+     :n      (if (integer? value) (max 1 (abs value)) 1)
+     :unit   unit}))
+
+(mu/defn range-length :- [:maybe [:map [:n pos-int?] [:unit :keyword]]]
+  "How long the date range is that `comparison`'s `:range` steps go back by, as far as lib can tell from the stage's
+  filters: `{:n 30, :unit :day}` for \"Last 30 days\". Only relative filters are read; for other filters (and to
+  compute anything) the query processor works the range out itself. Used for labels such as \"previous 30 days\"."
+  [query        :- ::lib.schema/query
+   stage-number :- :int
+   comparison   :- ::lib.schema.period-comparison/period-comparison]
+  (let [anchor  (anchor-breakout query stage-number comparison)
+        lengths (keep relative-filter-length (:filters (lib.util/query-stage query stage-number)))]
+    (some-> (if anchor
+              (m/find-first #(same-column? anchor (:column %)) lengths)
+              (first lengths))
+            (dissoc :column))))
+
 ;;; ------------------------------------------------- cascades ----------------------------------------------------
 
 (defn- update-comparison-references
@@ -144,12 +181,25 @@
 
 (mu/defn period-label :- :string
   "Label for an earlier period at `grain`, e.g. \"same month last year\", \"2 years ago\" or \"previous quarter\".
-  Without a usable `grain` the label is generic."
-  [grain            :- [:maybe :keyword]
-   {:keys [n unit]} :- [:map [:n pos-int?] [:unit [:ref ::lib.schema.period-comparison/unit]]]]
-  (let [grain (when (contains? lib.schema.temporal-bucketing/datetime-truncation-units grain)
-                grain)]
+  Without a usable `grain` the label is generic. `range-len` ([[range-length]]) names a `:range` step, e.g. \"previous
+  30 days\"."
+  ([grain  :- [:maybe :keyword]
+    period :- [:map [:n pos-int?] [:unit [:ref ::lib.schema.period-comparison/unit]]]]
+   (period-label grain period nil))
+  ([grain            :- [:maybe :keyword]
+    {:keys [n unit]} :- [:map [:n pos-int?] [:unit [:ref ::lib.schema.period-comparison/unit]]]
+    range-len        :- [:maybe :map]]
+   (let [grain (when (contains? lib.schema.temporal-bucketing/datetime-truncation-units grain)
+                 grain)]
     (cond
+      (and (= unit :range) (= n 1) range-len (= 1 (:n range-len)))
+      (i18n/tru "previous {0}" (grain-name (:unit range-len)))
+
+      (and (= unit :range) (= n 1) range-len)
+      (i18n/tru "previous {0} {1}" (:n range-len) (grains-name (:n range-len) (:unit range-len)))
+
+      (and (= unit :range) (= n 1))                (i18n/tru "previous period")
+      (= unit :range)                              (i18n/tru "{0} periods before" n)
       (and (= unit :year) (= n 1) (= grain :year)) (i18n/tru "previous year")
       (and (= unit :year) (= n 1) grain)           (i18n/tru "same {0} last year" (grain-name grain))
       (and (= unit :year) (= n 1))                 (i18n/tru "same period last year")
@@ -157,7 +207,7 @@
       (and (= n 1) grain)                          (i18n/tru "previous {0}" (grain-name grain))
       (= n 1)                                      (i18n/tru "previous period")
       grain                                        (i18n/tru "{0} {1} ago" n (grains-name n grain))
-      :else                                        (i18n/tru "{0} periods ago" n))))
+      :else                                        (i18n/tru "{0} periods ago" n)))))
 
 (mu/defn output-display-name :- :string
   "Display name of a comparison output column, e.g. \"Sum of Total (same month last year)\" or \"Sum of Total % change
@@ -165,8 +215,9 @@
   [aggregation-display-name :- :string
    grain                    :- [:maybe :keyword]
    period                   :- ::lib.schema.period-comparison/earlier-period
-   output                   :- ::lib.schema.period-comparison/output]
-  (let [label (period-label grain period)]
+   output                   :- ::lib.schema.period-comparison/output
+   range-len                :- [:maybe :map]]
+  (let [label (period-label grain period range-len)]
     (case output
       :earlier-value  (i18n/tru "{0} ({1})" aggregation-display-name label)
       :change         (i18n/tru "{0} change vs {1}" aggregation-display-name label)
@@ -188,9 +239,23 @@
         anchor       (anchor-breakout query stage-number comparison)
         unit         (some-> anchor lib.temporal-bucket/raw-temporal-bucket)]
     (cond-> []
-      (not anchor)
+      (:disabled comparison)
+      (conj {:reason  :disabled
+             :message (i18n/tru "This comparison is turned off by a dashboard filter.")})
+
+      (and (:anchor comparison) (not anchor))
       (conj {:reason  :anchor-missing
              :message (i18n/tru "The date grouping this comparison is based on is no longer in the query.")})
+
+      (and (not (:anchor comparison))
+           (some #(= (:unit %) :period) (:offsets comparison)))
+      (conj {:reason  :anchor-missing
+             :message (i18n/tru "Comparing with the previous row''s period needs a date grouping.")})
+
+      (and (not (:anchor comparison))
+           (seq (:breakout stage)))
+      (conj {:reason  :ungrouped-only
+             :message (i18n/tru "A comparison without a date grouping can only be used on a summary without groupings.")})
 
       (and anchor (not (contains? supported-grains unit)))
       (conj {:reason  :unsupported-grain
@@ -221,13 +286,13 @@
 ;;; -------------------------------------------------- columns ----------------------------------------------------
 
 (defn- output-column
-  [aggregation-col aggregation-name grain comparison period output]
+  [aggregation-col aggregation-name grain range-len comparison period output]
   (let [percent? (= output :percent-change)]
     (merge
      {:lib/type              :metadata/column
       :lib/source            :source/period-comparison
       :name                  (output-column-name aggregation-name (:name comparison) (:name period) output)
-      :display-name          (output-display-name (:display-name aggregation-col) grain period output)
+      :display-name          (output-display-name (:display-name aggregation-col) grain period output range-len)
       :base-type             (if percent? :type/Float (:base-type aggregation-col))
       :effective-type        (if percent? :type/Float ((some-fn :effective-type :base-type) aggregation-col))
       :lib/period-comparison {:comparison-uuid  (:lib/uuid comparison)
@@ -240,10 +305,14 @@
        {:semantic-type :type/Percentage}
        (select-keys aggregation-col [:semantic-type])))))
 
+(def ^:private unit-order
+  {:range 0, :period 1, :year 2})
+
 (defn sorted-offsets
-  "The earlier periods of `comparison`, nearest first: periods of the anchor's grain before whole years, then by `:n`."
+  "The earlier periods of `comparison`, nearest first: date-filter ranges, then periods of the anchor's grain, then
+  whole years; each by `:n`."
   [offsets]
-  (sort-by (juxt #(if (= (:unit %) :period) 0 1) :n) offsets))
+  (sort-by (juxt (comp unit-order :unit) :n) offsets))
 
 (defn- output-columns
   "The comparison columns that follow `aggregation-col`: per comparison in stage order, per earlier period nearest
@@ -252,12 +321,13 @@
   (for [comparison comparisons
         :when      (some #(= (lib.options/uuid %) (:lib/source-uuid aggregation-col))
                          (compared-aggregations query stage-number comparison))
-        :let       [grain   (effective-grain query stage-number comparison)
-                    outputs (set (:outputs comparison))]
+        :let       [grain     (effective-grain query stage-number comparison)
+                    range-len (range-length query stage-number comparison)
+                    outputs   (set (:outputs comparison))]
         period     (sorted-offsets (:offsets comparison))
         output     ordered-outputs
         :when      (contains? outputs output)]
-    (output-column aggregation-col aggregation-name grain comparison period output)))
+    (output-column aggregation-col aggregation-name grain range-len comparison period output)))
 
 (mu/defn splice-columns :- [:sequential :map]
   "Insert the stage's period-comparison columns into `cols`, its summary columns: after each compared aggregation
@@ -299,12 +369,15 @@
         (:breakout (lib.util/query-stage query stage-number))))
 
 (mu/defn can-add-period-comparison? :- :boolean
-  "Whether one more comparison (with one earlier period) fits on the stage."
+  "Whether one more comparison (with one earlier period) fits on the stage: one based on a date grouping, or, on a
+  summary without groupings, one with the date filter's range."
   [query        :- ::lib.schema/query
    stage-number :- :int]
-  (let [comparisons (period-comparisons query stage-number)]
+  (let [comparisons (period-comparisons query stage-number)
+        stage       (lib.util/query-stage query stage-number)]
     (boolean
-     (and (seq (anchor-candidates query stage-number))
+     (and (or (seq (anchor-candidates query stage-number))
+              (and (seq (:aggregation stage)) (empty? (:breakout stage))))
           (< (count comparisons) max-comparisons)
           (< (reduce + 0 (map (comp count :offsets) comparisons)) max-earlier-periods)))))
 
@@ -353,9 +426,9 @@
   (cond-> {:lib/type :mbql/period-comparison
            :lib/uuid (or (:lib/uuid old) (str (random-uuid)))
            :name     comparison-name
-           :anchor   (lib.options/uuid anchor)
            :offsets  (name-periods (:offsets old) (sorted-offsets (m/distinct-by (juxt :n :unit) offsets)))
            :outputs  (into [] (filter (set outputs)) ordered-outputs)}
+    anchor             (assoc :anchor (lib.options/uuid anchor))
     (some? to-date)    (assoc :to-date (boolean to-date))
     (seq aggregations) (assoc :aggregations (mapv lib.options/uuid aggregations))))
 
@@ -402,14 +475,17 @@
 (defn- consecutive-from-1? [amounts]
   (= (sort amounts) (range 1 (inc (count amounts)))))
 
-(defn- single-unit-offsets-label [grain offsets]
+(defn- single-unit-offsets-label [grain range-len offsets]
   (let [offsets (sort-by :n offsets)
         unit    (:unit (first offsets))
         amounts (map :n offsets)
         grain'  (when (contains? lib.schema.temporal-bucketing/datetime-truncation-units grain) grain)]
     (cond
       (= 1 (count offsets))
-      (period-label grain (first offsets))
+      (period-label grain (first offsets) range-len)
+
+      (= unit :range)
+      (i18n/tru "{0} periods before" (str/join ", " amounts))
 
       (and (consecutive-from-1? amounts) (= unit :year))
       (i18n/tru "each of the last {0} years" (count amounts))
@@ -429,13 +505,24 @@
 
 (mu/defn offsets-label :- :string
   "Label for the earlier periods of a comparison at `grain`: \"same month last year\", \"each of the last 3 years\",
-  \"1 and 3 years ago\", \"previous month and same month last year\"."
-  [grain   :- [:maybe :keyword]
-   offsets :- [:sequential :map]]
-  (let [{periods :period, years :year} (group-by :unit offsets)]
-    (if (and (seq periods) (seq years))
-      (i18n/tru "{0} and {1}" (single-unit-offsets-label grain periods) (single-unit-offsets-label grain years))
-      (single-unit-offsets-label grain offsets))))
+  \"1 and 3 years ago\", \"previous month and same month last year\", \"previous 30 days and same period last
+  year\". `range-len` is the comparison's [[range-length]], if known."
+  ([grain   :- [:maybe :keyword]
+    offsets :- [:sequential :map]]
+   (offsets-label grain offsets nil))
+  ([grain     :- [:maybe :keyword]
+    offsets   :- [:sequential :map]
+    range-len :- [:maybe :map]]
+   (let [by-unit (group-by :unit offsets)
+         labels  (for [unit  [:range :period :year]
+                       :let  [unit-offsets (by-unit unit)]
+                       :when (seq unit-offsets)]
+                   (single-unit-offsets-label grain range-len unit-offsets))]
+     (case (count labels)
+       0 ""
+       1 (first labels)
+       2 (i18n/tru "{0} and {1}" (first labels) (second labels))
+       (i18n/tru "{0}, {1} and {2}" (first labels) (second labels) (nth labels 2))))))
 
 (defn- capitalize-first [s]
   (if (seq s) (str (u/upper-case-en (subs s 0 1)) (subs s 1)) s))
@@ -448,7 +535,7 @@
    comparison   :- ::lib.schema.period-comparison/period-comparison]
   (let [grain   (effective-grain query stage-number comparison)
         outputs (filter (set (:outputs comparison)) ordered-outputs)]
-    (str (capitalize-first (offsets-label grain (:offsets comparison)))
+    (str (capitalize-first (offsets-label grain (:offsets comparison) (range-length query stage-number comparison)))
          " · "
          (str/join ", " (map #(case %
                                 :earlier-value  (i18n/tru "Earlier value")

@@ -69,6 +69,7 @@
     (case (parameter-family parameter-type)
       "date"          (isa? column-type :type/Temporal)
       "temporal-unit" (isa? column-type :type/Temporal)
+      "period-comparison" (isa? column-type :type/Temporal)
       "id"            id?
       "number"        (and (isa? column-type :type/Number) (not id?))
       "string"        (and text? (not address?))

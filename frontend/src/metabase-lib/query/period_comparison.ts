@@ -4,7 +4,8 @@ import * as ML from "cljs/metabase.lib.js";
 
 import type { AggregationClause, BreakoutClause, Query } from "./types";
 
-export type PeriodComparisonUnit = "period" | "year";
+/** `range` steps back by the length of the date filter's range ("Last 30 days" → the 30 days before) */
+export type PeriodComparisonUnit = "period" | "year" | "range";
 export type PeriodComparisonOutput =
   | "earlier-value"
   | "change"
@@ -18,7 +19,8 @@ export type EarlierPeriod = {
 };
 
 export type PeriodComparisonParts = {
-  anchor: BreakoutClause;
+  /** null for a summary without a date grouping (a KPI): it compares with the date filter's range */
+  anchor: BreakoutClause | null;
   offsets: EarlierPeriod[];
   outputs: PeriodComparisonOutput[];
   toDate?: boolean;
@@ -96,6 +98,16 @@ export function removePeriodComparison(
   comparisonName: string,
 ): Query {
   return ML.remove_period_comparison(query, stageIndex, comparisonName);
+}
+
+/** e.g. "previous 30 days", "same month last year", as a comparison based on `anchor` (or none) would name them */
+export function periodComparisonChoiceLabel(
+  query: Query,
+  stageIndex: number,
+  anchor: BreakoutClause | null,
+  offsets: EarlierPeriod[],
+): string {
+  return ML.period_comparison_choice_label(query, stageIndex, anchor, offsets);
 }
 
 /** e.g. "same month last year", "each of the last 3 years", at the anchor's grain */

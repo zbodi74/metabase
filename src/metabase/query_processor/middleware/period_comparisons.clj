@@ -33,12 +33,15 @@
    [metabase.lib.period-comparison :as lib.period-comparison]
    [metabase.lib.schema :as lib.schema]
    [metabase.lib.util :as lib.util]
+   [metabase.query-processor.timezone :as qp.timezone]
    [metabase.util :as u]
+   [metabase.util.date-2 :as u.date]
    [metabase.util.log :as log]
    [metabase.util.malli :as mu]
    [metabase.util.performance :refer [empty? every? mapv some]])
   (:import
-   (java.time LocalDate LocalDateTime)))
+   (java.time LocalDate LocalDateTime LocalTime)
+   (java.time.temporal ChronoUnit)))
 
 (set! *warn-on-reflection* true)
 
@@ -50,9 +53,12 @@
 
 (defn- period-shift
   "How far back an earlier `period` is at `grain`, as `[amount unit]`. A year back at week grain is 52 weeks, so weeks
-  line up by weekday (the design's default at week grain); everywhere else it is a calendar year."
-  [grain {:keys [n unit]}]
+  line up by weekday (the design's default at week grain); everywhere else it is a calendar year. A `:range` period
+  has been resolved by [[resolve-offsets]] and carries its own `:shift`."
+  [grain {:keys [n unit shift]}]
   (case [unit grain]
+    ([:range :day] [:range :week] [:range :month] [:range :quarter] [:range :year] [:range nil]) shift
+    [:year nil]   [n :year]
     [:year :week] [(* 52 n) :week]
     ([:year :day]
      [:year :month]
@@ -68,6 +74,7 @@
   * `:ymd`        year * 10000 + month * 100 + day: a year back at day grain, so dates line up (29 Feb has no match)."
   [grain {:keys [unit]}]
   (cond
+    (nil? grain)                     :none
     (#{:month :quarter :year} grain) :calendar
     (= grain :week)                  :day-number
     (= unit :year)                   :ymd
@@ -78,6 +85,7 @@
   `offset`. Only equality matters, so the labels are not zero-based."
   [grain period x offset]
   (case (key-kind grain period)
+    :none       [:+ {} 0 offset]
     :calendar   (case grain
                   :month   [:+ {} [:* {} [:get-year {} x] 12] [:get-month {} x] offset]
                   :quarter [:+ {} [:* {} [:get-year {} x] 4] [:get-quarter {} x] offset]
@@ -93,7 +101,9 @@
   "What an earlier `period`'s label adds to bring it to the label of the current bucket it is compared with."
   [grain period]
   (let [[amount unit] (period-shift grain period)]
-    (case (key-kind grain period)
+    (case (if (:key-offset period) :resolved (key-kind grain period))
+      :resolved   (:key-offset period)
+      :none       0
       :calendar   (* amount (case [grain unit]
                               [:month :month]     1
                               [:month :year]      12
@@ -279,6 +289,174 @@
     (when (every? some? shifted)
       (into [] cat shifted))))
 
+;;; ----------------------------------------------- range basis ---------------------------------------------------
+
+;;; A `:range` period steps back by the length of the date range the stage's filters put the anchor column in, e.g. 30
+;;; days for "Last 30 days", 3 months for "Last 3 months" or for 1 Jan-31 Mar. The range is worked out here, after
+;;; parameters are applied, so a dashboard date filter moves the comparison with it. Relative bounds are resolved with
+;;; today's date in the results timezone.
+;;;
+;;; Buckets are lined up by position from the start of each range: the bucket the current range starts in goes with
+;;; the bucket the earlier range starts in, and so on. When the grain divides the range this is the same as stepping
+;;; back whole buckets; otherwise ("Last 30 days" by week) it still pairs bucket i with bucket i.
+
+(def ^:private range-units #{:day :week :month :quarter :year})
+
+(defn- plus-units ^LocalDate [^LocalDate d amount unit]
+  (case unit
+    :day     (t/plus d (t/days amount))
+    :week    (t/plus d (t/weeks amount))
+    :month   (t/plus d (t/months amount))
+    :quarter (t/plus d (t/months (* 3 amount)))
+    :year    (t/plus d (t/years amount))))
+
+(defn- truncate-date ^LocalDate [time-config ^LocalDate d unit]
+  (t/local-date (u.date/truncate time-config (.atStartOfDay d) unit)))
+
+(defn- resolve-relative
+  "The date that relative `bound` (see [[relative-bound]]) stands for, `delta` of its units later."
+  [time-config today {:keys [amount unit intervals]} delta]
+  (when (and (range-units unit)
+             (every? #(range-units (nth % 3)) intervals))
+    (reduce (fn [d [_tag _opts n u]] (plus-units d n u))
+            (plus-units (truncate-date time-config today unit) (+ amount delta) unit)
+            intervals)))
+
+(defn- literal-date
+  "`x` as a `LocalDate` if it is a date literal, or a datetime literal at midnight."
+  [x]
+  (let [v (parse-literal x)]
+    (cond
+      (instance? LocalDate v)                                            v
+      (and (instance? LocalDateTime v)
+           (= (.toLocalTime ^LocalDateTime v) LocalTime/MIDNIGHT))       (t/local-date v))))
+
+(defn- leaf-bounds
+  "The dates a filter leaf on the anchor column allows, as a half-open `{:lo date, :hi date}`, with a side missing
+  when it is open. Nil when the leaf can't be measured."
+  [time-config today [tag _opts field & args]]
+  (let [unit     (:temporal-unit (second field) :default)
+        relative (map relative-bound args)]
+    (if (every? some? relative)
+      ;; a bound compared with a bucketed column covers its whole bucket
+      (let [at   #(resolve-relative time-config today %1 %2)
+            step (if (= unit :default) 0 1)]
+        (when (or (= unit :default) (every? #(= (:unit %) unit) relative))
+          (case [tag (count relative)]
+            [:between 2] {:lo (at (first relative) 0), :hi (at (second relative) step)}
+            [:= 1]       {:lo (at (first relative) 0), :hi (at (first relative) 1)}
+            [:>= 1]      {:lo (at (first relative) 0)}
+            [:> 1]       {:lo (at (first relative) step)}
+            [:< 1]       {:hi (at (first relative) 0)}
+            [:<= 1]      {:hi (at (first relative) step)}
+            nil)))
+      (let [dates    (map literal-date args)
+            next-day #(t/plus % (t/days 1))]
+        (when (and (every? some? dates) (contains? #{:default :day} unit))
+          (case [tag (count dates)]
+            [:between 2] {:lo (first dates), :hi (next-day (second dates))}
+            [:= 1]       {:lo (first dates), :hi (next-day (first dates))}
+            [:>= 1]      {:lo (first dates)}
+            [:> 1]       {:lo (next-day (first dates))}
+            [:< 1]       {:hi (first dates)}
+            [:<= 1]      {:hi (next-day (first dates))}
+            nil))))))
+
+(defn- filter-range
+  "The half-open date range `{:lo, :hi}` that `filters` put the `anchor` column in, or nil when it is open on a side or
+  can't be measured."
+  [time-config today anchor filters]
+  (let [leaves (for [filter-clause (mapcat flatten-and filters)
+                     :when (and (seq (anchor-refs anchor filter-clause))
+                                (not (attribute-filter? anchor filter-clause)))
+                     leaf (flatten-and (lib/desugar-filter-clause time-config filter-clause))]
+                 leaf)
+        bounds (for [[_tag _opts field & args :as leaf] leaves]
+                 (when (and (anchor-ref? anchor field)
+                            (not-any? #(seq (anchor-refs anchor %)) args))
+                   (leaf-bounds time-config today leaf)))]
+    (when (and (seq bounds)
+               (every? some? bounds)
+               (every? #(every? some? (vals %)) bounds))
+      (let [los (keep :lo bounds)
+            his (keep :hi bounds)]
+        (when (and (seq los) (seq his))
+          (let [lo (reduce #(if (t/after? %2 %1) %2 %1) (first los) (rest los))
+                hi (reduce #(if (t/before? %2 %1) %2 %1) (first his) (rest his))]
+            (when (t/before? lo hi)
+              {:lo lo, :hi hi})))))))
+
+(defn- range-step
+  "How far back one `:range` step is, as `[amount unit]`: whole months for a range from the first of a month to the
+  first of a month (Q1 steps back to Q4, not 90 days), otherwise its number of days."
+  [{:keys [^LocalDate lo ^LocalDate hi]}]
+  (if (and (= 1 (.getDayOfMonth lo)) (= 1 (.getDayOfMonth hi)))
+    [(.between ChronoUnit/MONTHS lo hi) :month]
+    [(.between ChronoUnit/DAYS lo hi) :day]))
+
+(defn- range-key-offset
+  "What the label of a bucket of the earlier range adds to match the bucket in the same position of the current range:
+  the distance between the buckets the two ranges start in."
+  [time-config grain ^LocalDate lo ^LocalDate earlier-lo]
+  (if-not grain
+    0
+    (let [from (truncate-date time-config earlier-lo grain)
+          to   (truncate-date time-config lo grain)]
+      (case grain
+        (:day :week) (.between ChronoUnit/DAYS from to)
+        :month       (.between ChronoUnit/MONTHS from to)
+        :quarter     (quot (.between ChronoUnit/MONTHS from to) 3)
+        :year        (.between ChronoUnit/YEARS from to)))))
+
+(defn- today
+  "Today's date in the timezone the query runs in (the pinned one in tests)."
+  ^LocalDate []
+  (t/local-date (or (u/ignore-exceptions (qp.timezone/now))
+                    (t/zoned-date-time (or (qp.timezone/pinned-now) (t/instant)) (t/zone-id)))))
+
+(defn- date-filter-column
+  "For a comparison without an anchor: the column of the stage's first date filter that has a measurable range, as a
+  `:field` ref, or nil."
+  [time-config filters]
+  (let [today (today)]
+    (some (fn [filter-clause]
+            (some (fn [[_tag _opts field :as leaf]]
+                    (when (and (vector? field) (= :field (first field))
+                               (leaf-bounds time-config today leaf))
+                      field))
+                  (flatten-and (lib/desugar-filter-clause time-config filter-clause))))
+          (mapcat flatten-and filters))))
+
+(defn- comparison-anchor
+  "The `:field` ref whose date filter and buckets `comparison` works on: its anchor breakout, or, without one, the
+  column of the stage's date filter."
+  [query stage-number comparison]
+  (or (lib.period-comparison/anchor-breakout query stage-number comparison)
+      (when-not (:anchor comparison)
+        (date-filter-column (lib.date-time/config query) (:filters (lib.util/query-stage query stage-number))))))
+
+(defn- resolve-offsets
+  "`comparison`'s earlier periods, nearest first, with each `:range` period resolved against the stage's date filter:
+  it gets a `:shift` (`[amount unit]`) and, for grouped stages, a `:key-offset`. Without a measurable range, a `:range`
+  period becomes a `:period` period of the same `:n` when the stage is grouped, and nil when it isn't."
+  [query stage-number comparison]
+  (let [time-config (lib.date-time/config query)
+        anchor      (comparison-anchor query stage-number comparison)
+        grain       (lib.period-comparison/effective-grain query stage-number comparison)
+        the-range   (when anchor
+                      (filter-range time-config (today) anchor (:filters (lib.util/query-stage query stage-number))))]
+    (for [period (lib.period-comparison/sorted-offsets (:offsets comparison))]
+      (cond
+        (not= (:unit period) :range) period
+        the-range                    (let [[amount unit] (range-step the-range)
+                                           shift         [(* (:n period) amount) unit]
+                                           earlier-lo    (plus-units (:lo the-range) (- (first shift)) unit)]
+                                       (assoc period
+                                              :shift      shift
+                                              :key-offset (range-key-offset time-config grain (:lo the-range) earlier-lo)))
+        grain                        (assoc period :unit :period)
+        :else                        nil))))
+
 ;;; ------------------------------------------------- problems ----------------------------------------------------
 
 (defn- problems
@@ -287,11 +465,18 @@
   (let [lib-problems (lib.period-comparison/problems query stage-number comparison)]
     (if (seq lib-problems)
       lib-problems
-      (let [anchor  (lib.period-comparison/anchor-breakout query stage-number comparison)
+      (let [anchor  (comparison-anchor query stage-number comparison)
             grain   (lib.period-comparison/effective-grain query stage-number comparison)
-            filters (:filters (lib.util/query-stage query stage-number))]
+            filters (:filters (lib.util/query-stage query stage-number))
+            periods (resolve-offsets query stage-number comparison)]
         (cond-> []
-          (some #(nil? (shift-filters (lib.date-time/config query) anchor grain % filters)) (:offsets comparison))
+          (or (nil? anchor) (some nil? periods))
+          (conj {:reason  :no-date-range
+                 :message "Comparing with the previous period needs a date filter with a start and an end."})
+
+          (and anchor
+               (every? some? periods)
+               (some #(nil? (shift-filters (lib.date-time/config query) anchor grain % filters)) periods))
           (conj {:reason  :unsupported-filter
                  :message "A filter on the comparison's date column can't be shifted to the earlier period yet."}))))))
 
@@ -327,6 +512,9 @@
      :conditions [[:= {}
                    (label-key grain period anchor-ref 0)
                    [:field {:join-alias alias, :base-type :type/Integer} "__key"]]]}))
+
+;;; Without an anchor (a summary without groupings, so one row) the label is a constant: the earlier row joins the
+;;; current one whatever its values.
 
 ;;; ----------------------------------------------- expressions ---------------------------------------------------
 
@@ -430,10 +618,12 @@
                         :count-like?      (contains? count-like-aggregations (first clause))})
         joins        (for [comparison comparisons
                            :when      (not (disabled (:name comparison)))
-                           :let       [anchor (lib.period-comparison/anchor-breakout query stage-number comparison)
-                                       grain  (lib.period-comparison/effective-grain query stage-number comparison)]
-                           period     (lib.period-comparison/sorted-offsets (:offsets comparison))]
-                       (earlier-join (lib.date-time/config query) stages anchor (breakout-ref anchor) grain comparison period))
+                           :let       [anchor  (comparison-anchor query stage-number comparison)
+                                       grouped (lib.period-comparison/anchor-breakout query stage-number comparison)
+                                       grain   (lib.period-comparison/effective-grain query stage-number comparison)]
+                           period     (resolve-offsets query stage-number comparison)]
+                       (earlier-join (lib.date-time/config query) stages anchor (some-> grouped breakout-ref) grain
+                                     comparison period))
         expressions  (for [aggregation aggregations
                            comparison  comparisons
                            :when       (some #(= (lib.options/uuid %) (:aggregation-uuid aggregation))
@@ -443,17 +633,18 @@
                            expression  (if (disabled (:name comparison))
                                          (null-expressions aggregation comparison period)
                                          (output-expressions aggregation comparison period))]
-                       expression)]
+                       expression)
+        order-by     (into []
+                           (comp (filter :lib/breakout?)
+                                 (map (fn [col] [:asc {} (col->ref col)])))
+                           cols)]
     ;; normalization adds the missing `:lib/uuid`s; the refs built above are used several times, so every clause then
     ;; gets a UUID of its own
     (->
      (cond-> {:lib/type    :mbql.stage/mbql
               :expressions (vec expressions)
-              :fields      (mapv col->ref cols)
-              :order-by    (into []
-                                 (comp (filter :lib/breakout?)
-                                       (map (fn [col] [:asc {} (col->ref col)])))
-                                 cols)}
+              :fields      (mapv col->ref cols)}
+       (seq order-by) (assoc :order-by order-by)
        (seq joins)    (assoc :joins (vec joins))
        (:limit stage) (assoc :limit (:limit stage))
        (:page stage)  (assoc :page (:page stage)))

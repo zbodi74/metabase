@@ -398,7 +398,7 @@
                        {:decode/normalize lib.schema.common/normalize-map}
                        [:name :string]
                        [:n    :int]
-                       [:unit [:enum {:decode/normalize lib.schema.common/normalize-keyword} :period :year]]]]
+                       [:unit [:enum {:decode/normalize lib.schema.common/normalize-keyword} :period :year :range]]]]
    [:aggregation-uuid ::lib.schema.common/uuid]
    [:aggregation-name :string]
    [:output           [:enum {:decode/normalize lib.schema.common/normalize-keyword}

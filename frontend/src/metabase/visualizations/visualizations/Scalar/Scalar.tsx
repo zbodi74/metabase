@@ -29,6 +29,7 @@ import {
   segmentIsValid,
 } from "metabase/viz-core";
 import { isString } from "metabase-lib/v1/types/utils/isa";
+import type { DatasetColumn, RowValue } from "metabase-types/api";
 
 import { ScalarValueContainer } from "./ScalarValueContainer";
 import { SCALAR_CHART_DEFINITION } from "./definition";
@@ -142,6 +143,10 @@ function ScalarComponent(
     }
   };
 
+  // Prototype of #54699: "▲ 8.3% vs previous 30 days" for each % change column
+  // a period comparison adds after the value's column
+  const comparisonLines = getPeriodComparisonLines(cols, rows[0], column);
+
   const showsFullValueTooltip =
     fullScalarValue !== displayValue || isValueTruncated;
 
@@ -184,6 +189,19 @@ function ScalarComponent(
                   {sublabel}
                 </Text>
               )}
+              {comparisonLines.map(({ key, text, tone }) => (
+                <Text
+                  key={key}
+                  fz={14}
+                  lh="1.25rem"
+                  mt="xs"
+                  ta="center"
+                  c={tone}
+                  data-testid="scalar-period-comparison"
+                >
+                  {text}
+                </Text>
+              ))}
             </Stack>
           </Tooltip>
         </ScalarValueContainer>
@@ -195,6 +213,41 @@ function ScalarComponent(
       )}
     </ScalarCardShell>
   );
+}
+
+type ComparisonLine = { key: string; text: string; tone: string };
+
+function getPeriodComparisonLines(
+  cols: DatasetColumn[],
+  row: RowValue[] | undefined,
+  column: DatasetColumn | undefined,
+): ComparisonLine[] {
+  if (!row || !column) {
+    return [];
+  }
+  return cols.flatMap((col, index) => {
+    const suffix = col.name.slice(column.name.length);
+    if (
+      !col.name.startsWith(column.name) ||
+      !/^__cmp\d+_e\d+_pct$/.test(suffix)
+    ) {
+      return [];
+    }
+    const pct = row[index];
+    const vs = col.display_name.split(" % change vs ").pop() ?? "";
+    if (typeof pct !== "number") {
+      return [{ key: col.name, text: `— vs ${vs}`, tone: "text-secondary" }];
+    }
+    const arrow = pct > 0 ? "▲" : pct < 0 ? "▼" : "";
+    const amount = `${Math.abs(pct * 100).toFixed(1)}%`;
+    return [
+      {
+        key: col.name,
+        text: `${arrow} ${amount} vs ${vs}`.trim(),
+        tone: pct > 0 ? "success" : pct < 0 ? "error" : "text-secondary",
+      },
+    ];
+  });
 }
 
 export const Scalar = Object.assign(ScalarComponent, SCALAR_CHART_DEFINITION);

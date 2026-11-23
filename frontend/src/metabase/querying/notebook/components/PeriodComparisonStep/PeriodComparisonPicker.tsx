@@ -32,6 +32,7 @@ type Choice = {
 };
 
 const CHOICES: Choice[] = [
+  { unit: "range", editable: false },
   { unit: "period", editable: false },
   { unit: "period", editable: true },
   { unit: "year", editable: false },
@@ -52,7 +53,8 @@ function range(from: number, to: number) {
 }
 
 function sortOffsets(offsets: Offset[]) {
-  const rank = (o: Offset) => (o.unit === "period" ? 0 : 1);
+  const rank = (o: Offset) =>
+    o.unit === "range" ? 0 : o.unit === "period" ? 1 : 2;
   return [...offsets].sort((a, b) => rank(a) - rank(b) || a.n - b.n);
 }
 
@@ -83,12 +85,13 @@ export function PeriodComparisonPicker({
     comparison?.name ?? null,
   );
 
-  const [anchor, setAnchor] = useState<Lib.BreakoutClause>(
-    comparison?.anchor ?? anchors[0],
+  // null: a summary without a date grouping, compared with its date filter's range
+  const [anchor, setAnchor] = useState<Lib.BreakoutClause | null>(
+    comparison ? comparison.anchor : (anchors[0] ?? null),
   );
   const [offsets, setOffsets] = useState<Offset[]>(
     comparison?.offsets.map(({ n, unit }) => ({ n, unit })) ?? [
-      { n: 1, unit: "year" },
+      anchor ? { n: 1, unit: "year" } : { n: 1, unit: "range" },
     ],
   );
   const [outputs, setOutputs] = useState<Lib.PeriodComparisonOutput[]>(
@@ -104,20 +107,29 @@ export function PeriodComparisonPicker({
       ? Lib.displayInfo(query, stageIndex, bucket).shortName
       : undefined;
   }, [query, stageIndex, anchor]);
-  // at year grain, "same year last year" is the previous year
+  // at year grain, "same year last year" is the previous year; without a date
+  // grouping there are no rows' periods to step back from
   const choices = CHOICES.filter(
-    (c) => !(grain === "year" && c.unit === "year"),
+    (c) =>
+      !(grain === "year" && c.unit === "year") &&
+      !(anchor == null && c.unit === "period"),
   );
 
   const [amounts, setAmounts] = useState<
     Record<Lib.PeriodComparisonUnit, number>
   >(() => ({
-    period: choiceOffset(CHOICES[1], offsets)?.n ?? 2,
-    year: choiceOffset(CHOICES[3], offsets)?.n ?? 2,
+    range: 2,
+    period: choiceOffset(CHOICES[2], offsets)?.n ?? 2,
+    year: choiceOffset(CHOICES[4], offsets)?.n ?? 2,
   }));
 
   const label = (o: Offset[]) =>
-    anchor ? Lib.periodComparisonOffsetsLabel(anchor, o) : "";
+    Lib.periodComparisonChoiceLabel(query, stageIndex, anchor, o);
+  // "2 years ago" without its number, for the text after the number input
+  const suffix = (o: Offset) =>
+    label([o])
+      .replace(new RegExp(`^\\s*${o.n}\\s*`), "")
+      .trim();
   const capitalized = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
   const offsetFor = (choice: Choice): Offset => ({
@@ -188,7 +200,7 @@ export function PeriodComparisonPicker({
   };
   const tooManyPeriods = offsets.length > periodsLeft;
   const isValid =
-    anchor != null &&
+    (anchor != null || offsets.every((o) => o.unit !== "period")) &&
     offsets.length > 0 &&
     !tooManyPeriods &&
     outputs.length > 0 &&
@@ -232,22 +244,51 @@ export function PeriodComparisonPicker({
         {choices.map((choice) => {
           const ticked = choiceOffset(choice, offsets);
           const atCap = !ticked && offsets.length >= periodsLeft;
+          const offset = offsetFor(choice);
+          if (!choice.editable) {
+            return (
+              <Stack key={`${choice.unit}-fixed`} gap={2}>
+                <Checkbox
+                  checked={ticked != null}
+                  disabled={atCap}
+                  label={capitalized(label([offset]))}
+                  onChange={() => toggleChoice(choice)}
+                />
+                {choice.unit === "range" && (
+                  <Text size="xs" c="text-secondary" pl="1.75rem">
+                    {anchor
+                      ? t`The range before the date filter's, e.g. Last 30 days → the 30 days before. Without a date filter: the previous row's period.`
+                      : t`The range before the date filter's, e.g. Last 30 days → the 30 days before.`}
+                  </Text>
+                )}
+              </Stack>
+            );
+          }
+          // "[ ] [2] years ago": the number is part of the label
           return (
             <Group
-              key={`${choice.unit}-${choice.editable}`}
+              key={`${choice.unit}-editable`}
               gap="xs"
               wrap="nowrap"
+              data-testid={`period-comparison-choice-${choice.unit}-n`}
             >
               <Checkbox
                 checked={ticked != null}
                 disabled={atCap}
-                label={capitalized(label([offsetFor(choice)]))}
+                aria-label={label([offset])}
                 onChange={() => toggleChoice(choice)}
               />
-              {choice.editable &&
-                numberInput(amounts[choice.unit], 99, (n) =>
-                  changeAmount(choice, Math.max(2, n)),
-                )}
+              {numberInput(amounts[choice.unit], 99, (n) =>
+                changeAmount(choice, Math.max(2, n)),
+              )}
+              <Text
+                size="md"
+                c={atCap ? "text-tertiary" : undefined}
+                style={{ cursor: atCap ? "default" : "pointer" }}
+                onClick={() => !atCap && toggleChoice(choice)}
+              >
+                {suffix(offset)}
+              </Text>
             </Group>
           );
         })}

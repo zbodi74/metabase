@@ -122,6 +122,10 @@
    ;; The value for this type of parameter is one of the temporal units from [[metabase.lib.schema.temporal-bucketing]].
    ;; TODO: Document how this works for native queries.
    :temporal-unit    {:allowed-for #{:temporal-unit}}
+   ;; Prototype of #54699: a dashboard "Compare to" filter. It maps to a date column of an MBQL query with
+   ;; `:period-comparisons` and sets what the comparisons compare with: "previous-period" (the date filter's range),
+   ;; "same-period-last-year", "previous-period-and-last-year", or "none" (columns kept, left empty).
+   :period-comparison {:allowed-for #{:period-comparison}}
    ;; "operator" parameter types.
    :number/!=               {:type :numeric, :operator :variadic, :allowed-for #{:number/!=}}
    :number/<=               {:type :numeric, :operator :unary, :allowed-for #{:number/<= :number/between}}

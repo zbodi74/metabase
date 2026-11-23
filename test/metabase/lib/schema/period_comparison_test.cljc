@@ -31,7 +31,11 @@
                                 {:name "e3", :n 3, :unit :period}])
     ;; mixed units, same :n
     (assoc comparison :offsets [{:name "e1", :n 1, :unit :period}
-                                {:name "e2", :n 1, :unit :year}])))
+                                {:name "e2", :n 1, :unit :year}])
+    ;; the date filter's range, and a comparison without a date grouping (a KPI)
+    (assoc comparison :offsets [{:name "e1", :n 1, :unit :range}
+                                {:name "e2", :n 1, :unit :year}])
+    (dissoc comparison :anchor)))
 
 (deftest ^:parallel invalid-test
   (are [m] (not (mr/validate ::lib.schema.period-comparison/period-comparison m))
@@ -50,7 +54,6 @@
     (assoc comparison :outputs [:ratio])
     (assoc comparison :aggregations [])
     (assoc comparison :unknown-key 1)
-    (dissoc comparison :anchor)
     (dissoc comparison :name))
   (testing "comparison names are unique within a stage"
     (is (not (mr/validate ::lib.schema.period-comparison/period-comparisons

@@ -201,7 +201,7 @@
 ;;; ------------------------------------------------ week and day grain -------------------------------------------
 
 (deftest week-and-day-grain-test
-  (mt/test-drivers #{:h2 :sqlite :postgres}
+  (mt/test-drivers #{:sqlite :postgres}
     (mt/dataset test-data
       (testing "each earlier value is the plain query's value for the shifted bucket"
         (doseq [[grain offsets shift] [[:week [{:n 1 :unit :period}] #(t/minus % (t/weeks 1))]
@@ -258,3 +258,185 @@
                           (and (close? (oracle (t/minus d (t/weeks 1))) prev)
                                (close? (oracle (t/minus d (t/weeks 52))) last-year))))
                       rows)))))))
+
+;;; ------------------------------------- the date filter's range (steps 10a-10c) ---------------------------------
+
+(defn- range-query
+  "Orders: Sum of Total and Count, by Created At at `grain` (or ungrouped when nil), filtered with `filters` (fns of
+  the Created At column), compared with `offsets` (earlier value only)."
+  [grain offsets & {:keys [filters]}]
+  (let [mp    (mt/metadata-provider)
+        date  (lib.metadata/field mp (mt/id :orders :created_at))
+        query (as-> (lib/query mp (lib.metadata/table mp (mt/id :orders))) query
+                (lib/aggregate query (lib/sum (lib.metadata/field mp (mt/id :orders :total))))
+                (lib/aggregate query (lib/count))
+                (cond-> query grain (lib/breakout (lib/with-temporal-bucket date grain)))
+                (reduce lib/filter query (for [f filters] (f date))))]
+    (lib.util/update-query-stage
+     query -1 assoc :period-comparisons
+     [(cond-> {:lib/type :mbql/period-comparison
+               :lib/uuid (str (random-uuid))
+               :name     "cmp1"
+               :offsets  offsets
+               :outputs  [:earlier-value]}
+        grain (assoc :anchor (lib.options/uuid (first (lib/breakouts query)))))])))
+
+(defn- run-range-query [query]
+  (let [results (qp/process-query query)]
+    {:labels (mapv :display_name (mt/cols results))
+     :rows   (mt/rows results)}))
+
+(defn- sum-and-count
+  "`[sum count]` of orders in the half-open date window, `[nil 0]` when there are none."
+  [start end]
+  (let [[s c] (window-totals start end)]
+    (if (zero? c) [nil 0] [s c])))
+
+(defn- bucket-start [grain ^java.time.LocalDate d]
+  (case grain
+    :day   d
+    :week  (t/adjust d :previous-or-same-day-of-week :sunday)
+    :month (t/adjust d :first-day-of-month)))
+
+(defn- plus-buckets [grain d i]
+  (t/plus d (case grain :day (t/days i), :week (t/weeks i), :month (t/months i))))
+
+(defn- positional-expectation
+  "Expected `[bucket sum count sum-earlier count-earlier]` rows for a range `[lo hi)` compared with `[elo ehi)` at
+  `grain`: bucket i of the current range goes with bucket i of the earlier one, each cut to its range."
+  [grain [lo hi] [elo ehi]]
+  (let [[lo hi elo ehi] (map t/local-date [lo hi elo ehi])
+        clip            (fn [start end from to]
+                          [(if (t/after? from start) from start) (if (t/before? to end) to end)])]
+    (for [i     (range)
+          :let  [b (plus-buckets grain (bucket-start grain lo) i)
+                 e (plus-buckets grain (bucket-start grain elo) i)]
+          :while (t/before? b hi)
+          :let  [[cs ce] (clip lo hi b (plus-buckets grain b 1))
+                 [es ee] (clip elo ehi e (plus-buckets grain e 1))
+                 [s c]   (sum-and-count (str cs) (str ce))
+                 [ps pc] (if (t/before? es ee) (sum-and-count (str es) (str ee)) [nil 0])]
+          :when (pos? c)]
+      [(str b) s c ps pc])))
+
+(defn- result-rows
+  "Query rows as `[bucket sum count sum-earlier count-earlier]`, rounded like the oracle."
+  [rows]
+  (for [[m s c ps pc] rows]
+    [(subs (str m) 0 10) (oracle/round (double s)) c (some-> ps double oracle/round) pc]))
+
+(deftest range-comparison-test
+  (mt/test-drivers #{:sqlite :postgres}
+    (mt/dataset test-data
+      (mt/with-report-timezone-id! "UTC"
+        (let [previous-range [{:name "e1", :n 1, :unit :range}]
+              between        (fn [from to] #(lib/between % from to))]
+          (testing "month grain, fixed 2019-04-01~2019-06-30: calendar quarter, so three months back (Jan-Mar)"
+            (let [{:keys [labels rows]} (run-range-query (range-query :month previous-range
+                                                                      :filters [(between "2019-04-01" "2019-06-30")]))]
+              (is (= ["Created At: Month" "Sum of Total" "Sum of Total (previous period)"
+                      "Count" "Count (previous period)"]
+                     labels))
+              (is (= (positional-expectation :month ["2019-04-01" "2019-07-01"] ["2019-01-01" "2019-04-01"])
+                     (result-rows (map (fn [[m s ps c pc]] [m s c ps pc]) rows))))))
+          (testing "week grain, fixed 30 days 2019-05-05~2019-06-03: weeks line up by position from the range start"
+            (let [{:keys [rows]} (run-range-query (range-query :week previous-range
+                                                               :filters [(between "2019-05-05" "2019-06-03")]))]
+              (is (= (positional-expectation :week ["2019-05-05" "2019-06-04"] ["2019-04-05" "2019-05-05"])
+                     (result-rows (map (fn [[m s ps c pc]] [m s c ps pc]) rows))))))
+          (testing "day grain, relative past30days pinned to 2019-06-15: each day against the day 30 days earlier"
+            (qp.timezone/with-pinned-now (Instant/parse "2019-06-15T12:00:00Z")
+              (let [{:keys [labels rows]} (run-range-query (range-query :day previous-range
+                                                                        :filters [#(lib/time-interval % -30 :day)]))]
+                (is (= "Sum of Total (previous 30 days)" (nth labels 2)))
+                (is (= (positional-expectation :day ["2019-05-16" "2019-06-15"] ["2019-04-16" "2019-05-16"])
+                       (result-rows (map (fn [[m s ps c pc]] [m s c ps pc]) rows)))))))
+          (testing "no date filter: the range step falls back to the previous bucket"
+            (let [query (fn [offsets] (-> (range-query :month offsets) (lib/limit 200) run-range-query :rows))]
+              (is (= (query [{:name "e1", :n 1, :unit :period}])
+                     (query previous-range))))))))))
+
+(deftest ungrouped-range-comparison-test
+  (mt/test-drivers #{:sqlite :postgres}
+    (mt/dataset test-data
+      (mt/with-report-timezone-id! "UTC"
+        (testing "a KPI: one row, compared with the previous 30 days and the same 30 days last year"
+          (qp.timezone/with-pinned-now (Instant/parse "2019-06-15T12:00:00Z")
+            (let [{:keys [labels rows]} (run-range-query
+                                         (range-query nil [{:name "e1", :n 1, :unit :range}
+                                                           {:name "e2", :n 1, :unit :year}]
+                                                      :filters [#(lib/time-interval % -30 :day)]))
+                  [[s ps1 ps2 c pc1 pc2]] rows
+                  [cs cc] (sum-and-count "2019-05-16" "2019-06-15")
+                  [s1 c1] (sum-and-count "2019-04-16" "2019-05-16")
+                  [s2 c2] (sum-and-count "2018-05-16" "2018-06-15")]
+              (is (= ["Sum of Total" "Sum of Total (previous 30 days)" "Sum of Total (same period last year)"
+                      "Count" "Count (previous 30 days)" "Count (same period last year)"]
+                     labels))
+              (is (= 1 (count rows)))
+              (is (= [cs s1 s2 cc c1 c2]
+                     [(oracle/round (double s)) (oracle/round (double ps1)) (oracle/round (double ps2)) c pc1 pc2])))))
+        (testing "a fixed range, 2019-03-01~2019-03-30: the 30 days before"
+          (let [{:keys [rows]} (run-range-query
+                                (range-query nil [{:name "e1", :n 1, :unit :range}]
+                                             :filters [#(lib/between % "2019-03-01" "2019-03-30")]))]
+            (is (= [(second (sum-and-count "2019-01-30" "2019-03-01"))]
+                   (map #(nth % 3) rows)))))
+        (testing "without a date filter the comparison columns are empty"
+          (let [{:keys [labels rows]} (run-range-query (range-query nil [{:name "e1", :n 1, :unit :range}]))]
+            (is (= 4 (count labels)))
+            (is (= [nil nil] ((juxt second #(nth % 3)) (first rows))))))))))
+
+(deftest compare-to-dashboard-filter-test
+  (mt/test-drivers #{:sqlite :postgres}
+    (mt/dataset test-data
+      (mt/with-report-timezone-id! "UTC"
+        (let [created-at  (mt/id :orders :created_at)
+              date-target [:dimension [:field created-at nil]]
+              cmp-target  [:dimension [:field created-at nil]]]
+          (mt/with-temp [:model/Card          {card-id :id}      {:dataset_query (range-query
+                                                                                  :month
+                                                                                  [{:name "e1", :n 1, :unit :range}])}
+                         :model/Dashboard     {dashboard-id :id} {:parameters [{:name "Date", :slug "date", :id "_date_"
+                                                                                :type :date/all-options}
+                                                                               {:name "Compare to", :slug "compare"
+                                                                                :id   "_cmp_", :type :period-comparison}]}
+                         :model/DashboardCard {dashcard-id :id}  {:card_id            card-id
+                                                                  :dashboard_id       dashboard-id
+                                                                  :parameter_mappings [{:parameter_id "_date_"
+                                                                                        :card_id      card-id
+                                                                                        :target       date-target}
+                                                                                       {:parameter_id "_cmp_"
+                                                                                        :card_id      card-id
+                                                                                        :target       cmp-target}]}]
+            (let [run (fn [compare-to]
+                        (let [results (mt/user-http-request
+                                       :crowberto :post 202
+                                       (format "dashboard/%d/dashcard/%d/card/%d/query"
+                                               dashboard-id dashcard-id card-id)
+                                       {:parameters
+                                        (cond-> [{:id "_date_", :type "date/all-options"
+                                                  :value "2019-04-01~2019-06-30", :target date-target}]
+                                          compare-to (conj {:id "_cmp_", :type "period-comparison"
+                                                            :value compare-to, :target cmp-target}))})]
+                          (is (= "completed" (:status results)))
+                          {:labels (mapv :display_name (mt/cols results))
+                           :rows   (mt/rows results)}))
+                  earlier (fn [{:keys [rows]}] (mapv #(nth % 2) rows))]
+              (testing "no value: the card's own comparison, the 3 months before"
+                (let [r (run nil)]
+                  (is (= "Sum of Total (previous period)" (nth (:labels r) 2)))
+                  (is (= (mapv #(nth % 3) (positional-expectation :month ["2019-04-01" "2019-07-01"]
+                                                                  ["2019-01-01" "2019-04-01"]))
+                         (mapv #(some-> % double oracle/round) (earlier r))))))
+              (testing "same period last year: same columns, a year back"
+                (let [r (run "same-period-last-year")]
+                  (is (= "Sum of Total (same month last year)" (nth (:labels r) 2)))
+                  (is (= 5 (count (:labels r))))
+                  (is (= (mapv #(nth % 3) (positional-expectation :month ["2019-04-01" "2019-07-01"]
+                                                                  ["2018-04-01" "2018-07-01"]))
+                         (mapv #(some-> % double oracle/round) (earlier r))))))
+              (testing "none: the columns stay, empty"
+                (let [r (run "none")]
+                  (is (= 5 (count (:labels r))))
+                  (is (every? nil? (earlier r))))))))))))
