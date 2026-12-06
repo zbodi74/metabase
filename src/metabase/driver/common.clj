@@ -3,6 +3,7 @@
   (:require
    [clojure.string :as str]
    [metabase.driver :as driver]
+   [metabase.driver.settings :as driver.settings]
    [metabase.premium-features.core :as premium-features]
    [metabase.settings.core :as setting]
    [metabase.util.i18n :refer [deferred-tru]]
@@ -69,6 +70,19 @@
   {:name         "additional-options"
    :display-name (deferred-tru "Additional JDBC connection string options")
    :visible-if   {"advanced-options" true}})
+
+(defn tailscale-preferences
+  "POC (design ~/cases/designs/tailscale-db-connectivity, 7.1): the Tailscale toggle, for drivers that route through
+  it, shown only when Tailscale is available on this instance (MB_TAILSCALE_MODE). Without it the form would drop
+  `tailscale-enabled` from the details on save."
+  []
+  (if (driver.settings/tailscale-available)
+    [{:name         "tailscale-enabled"
+      :display-name (deferred-tru "Connect through Tailscale")
+      :helper-text  (deferred-tru "Reach this database over your tailnet. Host and port stay the database''s own address. An admin connects Metabase to the tailnet under Admin > Databases.")
+      :type         :boolean
+      :default      false}]
+    []))
 
 (def ssh-tunnel-preferences
   "Configuration parameters to include in the add driver page on drivers that

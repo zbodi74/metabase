@@ -59,6 +59,7 @@ export const TAG_TYPES = [
   "subscription",
   "subscription-channel",
   "table",
+  "tailscale",
   "task",
   "task-run",
   "timeline",

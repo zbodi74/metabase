@@ -10,6 +10,7 @@ import CS from "metabase/css/core/index.css";
 import { getEngineLogo } from "metabase/databases/utils/engine";
 import { FormMessage } from "metabase/forms";
 import { PLUGIN_FEATURE_LEVEL_PERMISSIONS } from "metabase/plugins";
+import { useSetting } from "metabase/settings";
 import {
   Badge,
   Box,
@@ -25,6 +26,7 @@ import { isSyncCompleted } from "metabase/utils/syncing";
 import type { Database, Engine } from "metabase-types/api";
 
 import { DatabaseEngineAndAddedDate } from "../DatabaseEngineAndAddedDate";
+import { TailscaleCard, TailscaleNotEnabledCard } from "../TailscaleCard";
 
 const query = {
   ...PLUGIN_FEATURE_LEVEL_PERMISSIONS.databaseDetailsQueryProps,
@@ -54,6 +56,8 @@ export const DatabaseList = ({
   isAdmin,
 }: DatabaseListProps) => {
   const error = deletionError || addSampleDatabaseError;
+  const isTailscaleAvailable = useSetting("tailscale-available");
+  const isHosted = useSetting("is-hosted?");
 
   const hasSampleDatabase = useMemo(() => {
     return databases.some((db) => db.is_sample);
@@ -72,6 +76,10 @@ export const DatabaseList = ({
             >{t`Add database`}</Button>
           )}
         </Flex>
+        {isAdmin && isTailscaleAvailable && <TailscaleCard />}
+        {isAdmin && !isTailscaleAvailable && isHosted && (
+          <TailscaleNotEnabledCard />
+        )}
         {error && (
           <section>
             <FormMessage formError={error} />

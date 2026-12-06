@@ -79,6 +79,7 @@ export * from "./store";
 export * from "./subscription";
 export * from "./support-access-grants";
 export * from "./table";
+export * from "./tailscale";
 export * from "./task";
 export * from "./tenants";
 export * from "./timeline";

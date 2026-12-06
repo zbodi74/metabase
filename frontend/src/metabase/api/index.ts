@@ -41,6 +41,7 @@ export * from "./setup";
 export * from "./snippet";
 export * from "./subscription";
 export * from "./table";
+export * from "./tailscale";
 export * from "./task";
 export * from "./timeline";
 export * from "./timeline-event";

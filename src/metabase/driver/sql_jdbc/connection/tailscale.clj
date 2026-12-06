@@ -5,14 +5,20 @@
   on a Unix socket only. Per database it opens a loopback forwarder: each accepted TCP connection becomes a
   `CONNECT ip:port` on the proxy's socket. The driver sees `localhost:<port>`, as with an SSH tunnel.
 
-  Env (POC subset): MB_TAILSCALE_MODE (disabled|managed|attached), MB_TAILSCALE_PROXY (binary, managed),
-  MB_TAILSCALE_SOCKET (required when attached), MB_TAILSCALE_AUTH_KEY, MB_TAILSCALE_TAGS (default tag:metabase),
-  MB_TAILSCALE_HOSTNAME."
+  Settings (`metabase.driver.settings`): `tailscale-mode` (env only), `tailscale-auth-key` (admin UI or
+  MB_TAILSCALE_AUTH_KEY), `tailscale-desired-state` (connect/disconnect in the admin UI), `tailscale-hostname`.
+  Env only, read here: MB_TAILSCALE_PROXY (binary, managed), MB_TAILSCALE_SOCKET (required when attached; set by the
+  container entrypoint in managed mode), MB_TAILSCALE_TAGS (default tag:metabase).
+
+  POC limits: one node. `tailscale-desired-state` is acted on by the node that serves the request; other nodes see
+  it only when they next bring their proxy up (the design's reconcile loop is not built)."
   (:require
    [clojure.string :as str]
    [metabase.driver.settings :as driver.settings]
+   [metabase.settings.core :as setting]
    [metabase.util.json :as json]
-   [metabase.util.log :as log])
+   [metabase.util.log :as log]
+   [metabase.util.performance :as perf])
   (:import
    (java.io BufferedReader InputStream InputStreamReader OutputStream)
    (java.net InetAddress InetSocketAddress ServerSocket Socket URLEncoder UnixDomainSocketAddress)
@@ -29,12 +35,12 @@
   "POC: only Postgres has been checked to build its URL from `:host`/`:port` alone."
   #{:postgres})
 
-(defn- env [k] (not-empty (System/getenv k)))
+(defn- env [k] (perf/not-empty (System/getenv k)))
 
 (defn mode
-  "`:disabled`, `:managed` or `:attached`."
+  "`:disabled`, `:managed` or `:attached`, from MB_TAILSCALE_MODE."
   []
-  (keyword (or (env "MB_TAILSCALE_MODE") "disabled")))
+  (driver.settings/tailscale-mode))
 
 (defn- tailscale-error [error-key msg & [cause]]
   (ex-info msg {:tailscale-error error-key :status-code 400} cause))
@@ -133,18 +139,20 @@
     (wait-for-socket! sock)
     {:process p :socket sock}))
 
-(defn- default-hostname []
-  (or (env "MB_TAILSCALE_HOSTNAME")
-      (str "metabase-poc-" (subs (str (random-uuid)) 0 6))))
+(defonce ^:private fallback-hostname (delay (str "metabase-" (subs (str (random-uuid)) 0 6))))
+
+(defn- node-hostname []
+  (or (driver.settings/tailscale-hostname) @fallback-hostname))
 
 (defn- up! [socket-path]
-  (let [key (or (env "MB_TAILSCALE_AUTH_KEY")
-                (throw (tailscale-error :tailscale-needs-login "MB_TAILSCALE_AUTH_KEY is not set")))
+  (let [key (or (driver.settings/tailscale-auth-key)
+                (throw (tailscale-error :tailscale-needs-login
+                                        "No Tailscale auth key. An admin can add one under Admin > Databases.")))
         tags (str/split (or (env "MB_TAILSCALE_TAGS") "tag:metabase") #",")
         {:keys [status body]} (request socket-path "POST" "/v1/up"
-                                       {:auth_key key :hostname (default-hostname) :tags tags :ephemeral true})]
+                                       {:auth_key key :hostname (node-hostname) :tags tags :ephemeral true})]
     (when-not (= 200 status)
-      (throw (tailscale-error :tailscale-needs-login (str "mb-tsproxy up failed: " body))))
+      (throw (tailscale-error :tailscale-needs-login (str "Couldn't join the tailnet: " (or (:error body) body)))))
     (log/info "Tailscale node is up")))
 
 (defn- logout-and-stop! []
@@ -160,8 +168,8 @@
 (defn- status [socket-path]
   (:body (request socket-path "GET" "/v1/status")))
 
-(defn ensure-proxy!
-  "Return the socket path of a running, logged-in proxy, starting it if needed."
+(defn- attach-proxy!
+  "Return the socket of this node's proxy, starting it first if Metabase runs it (managed, JAR). Doesn't bring it up."
   ^String []
   (locking proxy-state
     (case (mode)
@@ -178,12 +186,26 @@
                     (when-not (and process (.isAlive process))
                       (reset! proxy-state (start-proxy!))
                       @shutdown-hook))))
-    (let [sock (:socket @proxy-state)
-          st   (status sock)]
-      (when-not (= "Running" (:state st))
-        (if (= :managed (mode))
-          (up! sock)
-          (throw (tailscale-error :tailscale-needs-login (str "mb-tsproxy is " (:state st))))))
+    (:socket @proxy-state)))
+
+(defn- check-connected! []
+  (when (= :disconnected (driver.settings/tailscale-desired-state))
+    (throw (tailscale-error :tailscale-disconnected
+                            "Tailscale is disconnected. An admin can connect it under Admin > Databases."))))
+
+(defn ensure-proxy!
+  "Return the socket path of a running, logged-in proxy, starting it if needed."
+  ^String []
+  (when (= :disabled (mode))
+    (throw (tailscale-error :tailscale-disabled "Tailscale isn't enabled on this Metabase (MB_TAILSCALE_MODE)")))
+  (check-connected!)
+  (let [sock (attach-proxy!)]
+    (locking proxy-state
+      (let [st (status sock)]
+        (when-not (= "Running" (:state st))
+          (if (= :managed (mode))
+            (up! sock)
+            (throw (tailscale-error :tailscale-needs-login (str "mb-tsproxy is " (:state st)))))))
       ;; the policy check from design 6.5: the proxy must not be looser than Metabase
       (let [st   (status sock)
             rank {"external-only" 0 "allow-private" 1 "allow-all" 2}]
@@ -192,6 +214,65 @@
                                   (format "mb-tsproxy host-dial policy %s is looser than warehouse-allowed-networks %s"
                                           (:host_dial st) (host-dial-policy))))))
       sock)))
+
+;;; --------------------------------------------- Admin API (status etc.) ---------------------------------------------
+
+(defn- proxy-summary [st]
+  (let [self (:self st)]
+    {:state         (:state st)
+     :version       (:version st)
+     :host_dial     (:host_dial st)
+     :tailnet       (:tailnet st)
+     :hostname      (:hostname self)
+     :dns_name      (:dns_name self)
+     :tailscale_ips (:tailscale_ips self)
+     :tags          (:tags self)
+     :preconditions (:preconditions st)
+     :last_error    (perf/not-empty (:last_error st))}))
+
+(defn status-summary
+  "What the admin UI shows: configuration, and this node's proxy as it reports itself. Never includes the key."
+  []
+  (let [m    (mode)
+        base {:mode              m
+              :desired_state     (driver.settings/tailscale-desired-state)
+              :auth_key_set      (some? (driver.settings/tailscale-auth-key))
+              :auth_key_from_env (some? (setting/env-var-value :tailscale-auth-key))
+              :hostname          (node-hostname)}]
+    (cond
+      (= m :disabled)
+      base
+
+      ;; managed on a JAR, before anything needed it: don't start a proxy just to show its status
+      (and (= m :managed) (nil? @proxy-state) (nil? (env "MB_TAILSCALE_SOCKET")))
+      (assoc base :proxy {:state "NotStarted"})
+
+      :else
+      (try
+        (assoc base :proxy (proxy-summary (status (attach-proxy!))))
+        (catch Throwable e
+          (assoc base :proxy {:state "Unavailable" :last_error (ex-message e)}))))))
+
+(defn connect!
+  "Admin connect: record the desired state, then bring this node's proxy up so that errors show at once."
+  []
+  (when (= :disabled (mode))
+    (throw (tailscale-error :tailscale-disabled "Tailscale isn't enabled on this Metabase (MB_TAILSCALE_MODE)")))
+  (driver.settings/tailscale-desired-state! :connected)
+  (ensure-proxy!)
+  (status-summary))
+
+(defn disconnect!
+  "Admin disconnect: record the desired state and log this node's proxy out. Forwarders still open fail closed: their
+  next CONNECT is refused."
+  []
+  (driver.settings/tailscale-desired-state! :disconnected)
+  (when-let [sock (:socket @proxy-state)]
+    (try (request sock "POST" "/v1/logout")
+         (log/info "Tailscale node logged out (disconnected by an admin)")
+         (catch Throwable e
+           (log/warn "Tailscale logout failed:" (ex-message e)))))
+  (status-summary))
 
 ;;; ---------------------------------------------------- Resolve ----------------------------------------------------
 
@@ -317,7 +398,9 @@
   [details]
   (apply dissoc details internal-keys))
 
-(defn use-tailscale? [details]
+(defn use-tailscale?
+  "Whether `details` asks for a connection through Tailscale."
+  [details]
   (boolean (:tailscale-enabled details)))
 
 (defn incorporate-tailscale-details

@@ -12,6 +12,7 @@
    [metabase.driver :as driver]
    [metabase.driver.connection :as driver.conn]
    [metabase.driver.settings :as driver.settings]
+   [metabase.driver.sql-jdbc.connection.tailscale :as tailscale]
    [metabase.driver.util :as driver.u]
    [metabase.events.core :as events]
    [metabase.funnysql.util :as funnysql.util]
@@ -828,6 +829,37 @@
   (api/check-superuser)
   (sample-data/extract-and-sync-sample-database!)
   (warehouses-rest.db/sample-database))
+
+;;; ------------------------------------------- /api/database/tailscale (POC) -------------------------------------------
+;;; Design: ~/cases/designs/tailscale-db-connectivity, section 4 (the Tailscale card under Admin > Databases). The key
+;;; itself is the `tailscale-auth-key` setting, written through `PUT /api/setting/tailscale-auth-key`.
+
+(mr/def ::tailscale-status
+  [:map
+   [:mode          :keyword]
+   [:desired_state :keyword]
+   [:auth_key_set  :boolean]
+   [:auth_key_from_env :boolean]
+   [:hostname      [:maybe :string]]
+   [:proxy {:optional true} :map]])
+
+(api.macros/defendpoint :get "/tailscale/status" :- ::tailscale-status
+  "Tailscale configuration and this node's proxy status, for the admin UI. Never returns the key."
+  []
+  (api/check-superuser)
+  (tailscale/status-summary))
+
+(api.macros/defendpoint :post "/tailscale/connect" :- ::tailscale-status
+  "Connect this Metabase to the tailnet with the stored key, and bring this node's proxy up."
+  []
+  (api/check-superuser)
+  (tailscale/connect!))
+
+(api.macros/defendpoint :post "/tailscale/disconnect" :- ::tailscale-status
+  "Disconnect from the tailnet. Databases that use Tailscale fail until an admin connects again."
+  []
+  (api/check-superuser)
+  (tailscale/disconnect!))
 
 ;;; --------------------------------------------- PUT /api/database/:id ----------------------------------------------
 

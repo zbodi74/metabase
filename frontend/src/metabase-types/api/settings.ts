@@ -510,6 +510,10 @@ export type EmbeddingHomepageStatus =
   | "hidden";
 
 interface AdminSettings {
+  /** POC: Tailscale key (write-only; reads come back obfuscated). */
+  "tailscale-auth-key"?: string | null;
+  "tailscale-desired-state"?: "connected" | "disconnected";
+  "tailscale-hostname"?: string | null;
   "active-users-count"?: number;
   "analytics-pii-retention-enabled"?: boolean;
   "custom-geojson-enabled": boolean;
@@ -585,6 +589,8 @@ interface SettingsManagerSettings {
 type PrivilegedSettings = AdminSettings & SettingsManagerSettings;
 
 interface PublicSettings {
+  /** POC: true when MB_TAILSCALE_MODE is managed or attached. */
+  "tailscale-available"?: boolean;
   "allowed-iframe-hosts": string;
   /** Origin, on a host name of its own, that data apps are served from (MB_ISOLATED_ORIGIN); null when unset (same-origin) or unusable (data apps are refused). */
   "isolated-origin": string | null;

@@ -48,6 +48,73 @@
 (defmethod startup/def-startup-validation! ::warehouse-allowed-networks [_]
   (warehouse-allowed-networks))
 
+;;; ------------------------------------------------ Tailscale (POC) ------------------------------------------------
+;;; Design: ~/cases/designs/tailscale-db-connectivity, sections 5.1 and 5.2.
+
+(def ^:private tailscale-modes #{:disabled :managed :attached})
+
+(defsetting tailscale-mode
+  "Whether Metabase can reach databases through Tailscale, and how it runs the proxy: disabled, managed or attached."
+  :type       :keyword
+  :visibility :internal
+  :export?    false
+  ;; Environment only, like `warehouse-allowed-networks`: on Cloud, support turns it on per instance, and an instance
+  ;; admin must not be able to turn it on through the API, a config file or the application database.
+  :setter     :none
+  :doc        (str "Set to managed (Metabase, or the container entrypoint, runs the proxy) or attached (the proxy runs "
+                   "separately; set MB_TAILSCALE_SOCKET). There is no admin UI for it, and a value stored in the "
+                   "application database is ignored. Metabase refuses to start on an unknown value.")
+  :getter     (fn []
+                (let [[env-var-name raw-value] (setting/env-var-source :tailscale-mode)
+                      v (some-> raw-value u/lower-case-en keyword)]
+                  (cond
+                    (nil? v)                  :disabled
+                    (contains? tailscale-modes v) v
+                    :else (throw (ex-info (format "%s must be one of disabled, managed or attached, not %s"
+                                                  env-var-name (pr-str raw-value))
+                                          {:env-var env-var-name}))))))
+
+(defmethod startup/def-startup-validation! ::tailscale-mode [_]
+  (tailscale-mode))
+
+(defsetting tailscale-available
+  "Whether this Metabase can connect to databases through Tailscale (follows MB_TAILSCALE_MODE)."
+  :type       :boolean
+  :visibility :authenticated
+  :export?    false
+  :setter     :none
+  :doc        false
+  :getter     (fn [] (not= :disabled (tailscale-mode))))
+
+(defsetting tailscale-auth-key
+  (deferred-tru "Tailscale OAuth client secret or auth key that Metabase uses to join your tailnet.")
+  :type       :string
+  :visibility :admin
+  :sensitive? true
+  :encryption :when-encryption-key-set
+  :export?    false
+  :audit      :no-value
+  :doc        (str "An OAuth client secret (tskey-client-...) with the devices scope and the tags in "
+                   "MB_TAILSCALE_TAGS is recommended: it doesn't expire. When set through the environment, the admin "
+                   "UI field is read-only."))
+
+(defsetting tailscale-desired-state
+  (deferred-tru "Whether Metabase should be connected to the tailnet.")
+  :type       :keyword
+  :visibility :admin
+  :export?    false
+  :default    :connected
+  :audit      :getter
+  :doc        false)
+
+(defsetting tailscale-hostname
+  (deferred-tru "The name this Metabase uses on the tailnet.")
+  :type       :string
+  :encryption :no
+  :visibility :admin
+  :export?    false
+  :audit      :getter)
+
 (defsetting ssh-heartbeat-interval-sec
   (deferred-tru "Controls how often the heartbeats are sent when an SSH tunnel is established (in seconds).")
   :visibility :public

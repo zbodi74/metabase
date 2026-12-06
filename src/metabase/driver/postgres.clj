@@ -250,6 +250,7 @@
                :type         :secret
                :secret-kind  :password
                :visible-if   {"ssl-use-client-auth" true}}
+              (driver.common/tailscale-preferences)
               driver.common/ssh-tunnel-preferences]}
     driver.common/advanced-options-start
     driver.common/json-unfolding
