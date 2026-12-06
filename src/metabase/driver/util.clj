@@ -196,9 +196,18 @@
   [driver details]
   (into []
         cat
-        [(if (and (:tunnel-enabled details)
-                  (driver/routes-connection-through-ssh-tunnel? driver))
+        [(cond
+           ;; POC: a Tailscale database's host is reached through mb-tsproxy, which only dials the tailnet (its route
+           ;; check and host-dial policy are the boundary), so the host itself isn't checked against this policy.
+           ;; Only drivers the Tailscale namespace supports get here; others fail closed when they connect.
+           (and (:tailscale-enabled details) (#{:postgres} driver))
+           []
+
+           (and (:tunnel-enabled details)
+                (driver/routes-connection-through-ssh-tunnel? driver))
            (driver/hosts-from-details details [:tunnel-host])
+
+           :else
            ;; Fail closed if loading the driver or extracting its hosts fails. Falling back to generic keys here could
            ;; turn a bug in a driver's implementation into an unchecked connection.
            (vec (driver/connection-hosts driver details)))

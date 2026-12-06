@@ -14,6 +14,7 @@
    [metabase.driver.sql-jdbc.common :as sql-jdbc.common]
    [metabase.driver.sql-jdbc.connection.pool-lock :as pool-lock]
    [metabase.driver.sql-jdbc.connection.ssh-tunnel :as ssh]
+   [metabase.driver.sql-jdbc.connection.tailscale :as tailscale]
    [metabase.driver.util :as driver.u]
    [metabase.global-system.mutable-component :as mc]
    [metabase.global-system.system :as system]
@@ -271,7 +272,7 @@
   the SSH client made for this tunnel alone, which [[ssh/close-tunnel!]] stops when the pool is destroyed."
   [spec-or-details]
   (select-keys spec-or-details [:tunnel-enabled :tunnel-session :tunnel-tracker :tunnel-client
-                                :tunnel-entrance-port :tunnel-entrance-host]))
+                                :tunnel-entrance-port :tunnel-entrance-host :tailscale-forwarder]))
 
 (defenterprise set-role-if-supported!
   "Sets the connection impersonation role of the current user, or the default role, on the connection `conn` to
@@ -467,13 +468,15 @@
         details-with-tunnel (driver/incorporate-ssh-tunnel-details ;; If the tunnel is disabled this returned unchanged
                              driver
                              (update details :port #(or % (default-ssh-tunnel-target-port driver))))
+        ;; POC: Tailscale rewrites :host/:port to a loopback forwarder, like the SSH tunnel
+        details-with-tunnel (tailscale/incorporate-tailscale-details driver details-with-tunnel)
         details-with-auth   (driver.u/fetch-and-incorporate-auth-provider-details
                              driver
                              id
                              details-with-tunnel)
         ;; the auth provider's response is merged into the details, so it can set parameters too
         _                   (driver.u/validate-connection-parameters! driver details-with-auth)
-        spec                (connection-details->spec driver details-with-auth)
+        spec                (connection-details->spec driver (tailscale/strip-internal-keys details-with-auth))
         properties          (assoc (data-warehouse-connection-pool-properties driver database)
                                    "connectionCustomizerClassName" (.getName WarehouseConnectionCustomizer))
         pool-spec           (connection-pool-spec spec properties)]
@@ -494,7 +497,8 @@
   ;; closed" (see DEV-2161). Pool destruction is rare and significant enough to warrant INFO in production too.
   (log/info (u/format-color :red "Closing old connection pool for database %s ..." database-id))
   (driver-api/destroy-connection-pool! pool-spec)
-  (ssh/close-tunnel! pool-spec))
+  (ssh/close-tunnel! pool-spec)
+  (tailscale/close-forwarder! pool-spec))
 
 (mu/defn- pool-cache-key
   "Returns the cache key for connection pools: `[database-id, connection-type]`.
@@ -829,13 +833,16 @@
                     (update :port #(or % (default-ssh-tunnel-target-port driver)))
                     (ssh/resolve-known-hosts driver))]
     (ssh/with-ssh-tunnel [details-with-tunnel details]
-      (let [details-with-auth (driver.u/fetch-and-incorporate-auth-provider-details
-                               driver
-                               details-with-tunnel)
-            ;; the auth provider's response is merged into the details, so it can set parameters too
-            _                 (driver.u/validate-connection-parameters! driver details-with-auth)
-            spec              (connection-details->spec driver details-with-auth)]
-        (f spec)))))
+      (tailscale/do-with-tailscale-forward
+       driver details-with-tunnel
+       (fn [details-with-tunnel]
+         (let [details-with-auth (driver.u/fetch-and-incorporate-auth-provider-details
+                                  driver
+                                  details-with-tunnel)
+               ;; the auth provider's response is merged into the details, so it can set parameters too
+               _                 (driver.u/validate-connection-parameters! driver details-with-auth)
+               spec              (connection-details->spec driver (tailscale/strip-internal-keys details-with-auth))]
+           (f spec)))))))
 
 (defn do-with-connection-spec-for-testing-connection
   "Impl for [[with-connection-spec-for-testing-connection]]."

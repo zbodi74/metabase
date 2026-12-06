@@ -56,6 +56,37 @@ docker_setup_env() {
     file_env 'MB_LDAP_BIND_DN'
 }
 
+# --- POC (design 9.3): start mb-tsproxy when MB_TAILSCALE_MODE=managed --------------------------------------------
+# Root start: the proxy runs as its own user (mbts), and its socket directory is group metabase, mode 2750, so only
+# the JVM's group can reach it. Non-root start: no second user is possible; it runs as the same user, with a warning.
+# A background loop restarts it with backoff; the JVM sees a restarted proxy as logged out and brings it up again.
+start_tailscale_proxy() {
+    [ "${MB_TAILSCALE_MODE:-disabled}" = managed ] || return 0
+    local policy=${MB_WAREHOUSE_ALLOWED_NETWORKS:-allow-all} dir run_as
+    if [ "$(id -u)" -eq 0 ]; then
+        id -u mbts > /dev/null 2>&1 || adduser -D -H -s /sbin/nologin -u "${MBTS_UID:-2001}" mbts
+        dir=/run/mb-tsproxy
+        mkdir -p $dir && chown mbts:metabase $dir && chmod 2750 $dir
+        run_as="su mbts -s /bin/sh -c"
+    else
+        echo "WARNING: container started as non-root: mb-tsproxy runs as the same user as Metabase (no user separation)"
+        dir=${TMPDIR:-/tmp}/mb-tsproxy
+        mkdir -p -m 0700 $dir
+        run_as="/bin/sh -c"
+    fi
+    export MB_TAILSCALE_SOCKET=$dir/proxy.sock
+    (
+        backoff=1
+        while true; do
+            $run_as "exec /app/mb-tsproxy --socket=$MB_TAILSCALE_SOCKET --host-dial=$policy --no-logs"
+            echo "mb-tsproxy exited with $?; restarting in ${backoff}s"
+            sleep $backoff
+            backoff=$(( backoff < 32 ? backoff * 2 : 60 ))
+        done
+    ) &
+}
+# -----------------------------------------------------------------------------------------------------------------
+
 # detect if the container is started as root or not
 # if non-root, it's likely we run in a k8s environment with well maintained permissions
 # if root, we need to check some permissions in order to exec metabase with a non-root user
@@ -66,6 +97,7 @@ if [ $(id -u) -ne 0 ]; then
     # exec is here twice on purpose to  ensure that metabase runs as PID 1 (the init process)
     # and thus receives signals sent to the container. This allows it to shutdown cleanly on exit
     docker_setup_env
+    start_tailscale_proxy
     exec /bin/sh -c "exec java $JAVA_OPTS -jar /app/metabase.jar $@"
 else
     # Avoid running metabase (or any server) as root where possible
@@ -170,6 +202,8 @@ else
 
         echo "Done."
     fi
+
+    start_tailscale_proxy
 
     # Launch the application
     # exec is here twice on purpose to  ensure that metabase runs as PID 1 (the init process)
