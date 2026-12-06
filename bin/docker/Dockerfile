@@ -1,3 +1,14 @@
+# POC (Tailscale): build mb-tsproxy in its own stage. Only the static binary reaches the final image; the Go
+# toolchain stays in this stage. --platform=$BUILDPLATFORM cross-compiles for each target with no emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS tsproxy
+ARG TARGETOS TARGETARCH
+WORKDIR /src
+COPY mb-tsproxy/go.mod mb-tsproxy/go.sum ./
+RUN go mod download
+COPY mb-tsproxy/ ./
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -tags "$(cat build-tags.txt)" -o /out/mb-tsproxy .
+
 FROM eclipse-temurin:25-jre-alpine
 
 ENV FC_LANG=en-US LC_CTYPE=en_US.UTF-8
@@ -26,6 +37,9 @@ RUN cat /app/certs/blocked.certs >> /opt/java/openjdk/lib/security/blocked.certs
 
 # add Metabase jar & add our run script to the image
 COPY ./metabase.jar ./run_metabase.sh /app/
+
+# POC (Tailscale): the proxy run_metabase.sh starts when MB_TAILSCALE_MODE=managed
+COPY --from=tsproxy /out/mb-tsproxy /app/mb-tsproxy
 
 # expose our default runtime port
 EXPOSE 3000
